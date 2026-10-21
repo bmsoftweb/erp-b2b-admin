@@ -45,7 +45,7 @@ function formatCnpj(cnpj: string): string {
   return `${cnpj.slice(0, 2)}.${cnpj.slice(2, 5)}.${cnpj.slice(5, 8)}/${cnpj.slice(8, 12)}-${cnpj.slice(12)}`;
 }
 
-async function startServer() {
+export async function criarApp() {
   const app = express();
   // Fotos de produto em base64 podem ser grandes; o limite padrão de 100kb é insuficiente
   app.use(express.json({ limit: '25mb' }));
@@ -426,7 +426,10 @@ async function startServer() {
   // ==========================================================
   // VITE / SPA
   // ==========================================================
-  if (process.env.NODE_ENV !== 'production') {
+  // Na Vercel os arquivos do dist são servidos pela CDN, não por aqui
+  if (process.env.VERCEL) {
+    // nada a fazer
+  } else if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -440,13 +443,20 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Admin BM-B2B rodando em http://0.0.0.0:${PORT}`);
-    console.log(`MySQL: ${process.env.MYSQL_HOST || '45.224.130.145'} / ${process.env.MYSQL_DATABASE || 'b2bweb'}`);
-  });
+  return app;
 }
 
-startServer().catch((err) => {
-  console.error('Falha crítica ao iniciar o servidor administrativo:', err);
-  process.exit(1);
-});
+// Na Vercel quem chama é api/index.ts (função serverless); aqui só sobe a porta local.
+if (!process.env.VERCEL) {
+  criarApp()
+    .then((app) =>
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`Admin BM-B2B rodando em http://0.0.0.0:${PORT}`);
+        console.log(`MySQL: ${process.env.MYSQL_HOST || '45.224.130.145'} / ${process.env.MYSQL_DATABASE || 'b2bweb'}`);
+      }),
+    )
+    .catch((err) => {
+      console.error('Falha crítica ao iniciar o servidor administrativo:', err);
+      process.exit(1);
+    });
+}

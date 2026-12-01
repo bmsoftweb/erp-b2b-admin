@@ -1,11 +1,16 @@
 import mysql from 'mysql2/promise';
 
+// Banco do ERP (bmerp_000000), o mesmo do Master e dos módulos. Credenciais só pelo .env.
+for (const nome of ['MYSQL_HOST', 'MYSQL_USER', 'MYSQL_PASSWORD']) {
+  if (!process.env[nome]) throw new Error(`${nome} não definido no .env.`);
+}
+
 const dbConfig: mysql.PoolOptions = {
-  host: process.env.MYSQL_HOST || '45.224.130.145',
+  host: process.env.MYSQL_HOST,
   port: Number(process.env.MYSQL_PORT) || 3306,
-  user: process.env.MYSQL_USER || 'bmsoftadm',
-  password: process.env.MYSQL_PASSWORD || 'bmsoftadm7062',
-  database: process.env.MYSQL_DATABASE || 'b2bweb',
+  user: process.env.MYSQL_USER,
+  password: process.env.MYSQL_PASSWORD,
+  database: process.env.MYSQL_DATABASE || 'bmerp_000000',
   waitForConnections: true,
   connectionLimit: 10,
   connectTimeout: 20000,
@@ -16,20 +21,25 @@ const dbConfig: mysql.PoolOptions = {
 
 export const pool = mysql.createPool(dbConfig);
 
+// O sistema opera no horário de Brasília (UTC-3), qualquer que seja o fuso do servidor MySQL
+pool.pool.on('connection', (conn: any) => {
+  conn.query("SET time_zone = '-03:00'");
+});
+
 export const DB_TABLES = [
-  'empresas',
-  'usuarios',
-  'tabelas_preco',
-  'produtos',
-  'regras_desconto_volume',
-  'grupos_economicos',
-  'clientes',
-  'usuarios_clientes_acesso',
-  'pedidos',
-  'titulos_financeiros',
-  'pedido_itens',
-  'pedido_historico_status',
-  'carrinho_itens',
+  'sys_empresas',
+  'cad_pessoas',
+  'cad_produtos',
+  'pre_listas',
+  'b2b_produtos',
+  'b2b_descontos_volume',
+  'b2b_usuarios',
+  'b2b_usuarios_clientes',
+  'b2b_carrinho_itens',
+  'b2b_pedidos',
+  'b2b_pedido_itens',
+  'b2b_pedido_historico',
+  'fin_contas_receber',
 ];
 
 export async function checkDbHealth() {

@@ -1,12 +1,14 @@
 /**
- * Registro central de metadados das tabelas do banco b2bweb.
+ * Registro central das telas do admin, agora sobre as tabelas do ERP (bmerp_000000).
  *
  * Este arquivo é a ÚNICA fonte de verdade do módulo administrativo:
  *  - o backend usa para montar SQL com whitelist de colunas (evita SQL injection);
  *  - o frontend consome via GET /api/meta/resources para desenhar as telas de CRUD.
  *
- * Regra de multi-tenant: o administrador autenticado pertence a uma "empresa"
- * (tabela empresas). Todo recurso declara como é feito o isolamento pelo empresa_id.
+ * Isolamento: scopeSql e fromSql usam os marcadores {empresa} (sys_empresas.id da sessão) e {grupo}
+ * (sys_grupos.id da filial), trocados no servidor pelos números da sessão. A tabela sempre tem o alias "t".
+ * Clientes e produtos são cadastros do ERP: aqui só se mexe no que é do B2B (tabela de preço, crédito,
+ * publicação…); incluir e excluir é no ERP.
  */
 
 export type FieldType =
@@ -24,96 +26,66 @@ export type FieldType =
   | 'image';
 
 export interface FieldDef {
-  /** Nome da coluna no MySQL */
+  /** Nome da coluna (da tabela ou do fromSql) */
   name: string;
-  /** Rótulo exibido na interface */
   label: string;
   type: FieldType;
-  /** Texto auxiliar exibido abaixo do campo no formulário */
   hint?: string;
   placeholder?: string;
   required?: boolean;
-  /** Campo apenas leitura (gerado pelo banco): nunca vai em INSERT/UPDATE */
+  /** Campo apenas leitura: nunca vai em INSERT/UPDATE */
   readOnly?: boolean;
-  /** Exibido na grade de listagem */
   listed?: boolean;
-  /** Participa da busca textual (LIKE) da barra de busca rápida */
   searchable?: boolean;
-  /**
-   * Aparece no painel de busca avançada. O controle é derivado do tipo:
-   * texto -> "contém", enum/boolean/ref -> seleção, número/data -> faixa de/até.
-   */
   filterable?: boolean;
-  /** Opções para type === 'enum' */
   options?: { value: string; label: string }[];
-  /** Chave estrangeira: carrega o combo a partir de outro recurso */
+  /** Chave estrangeira: carrega o combo e é conferida no servidor (precisa estar no escopo da sessão) */
   ref?: { resource: string; labelField: string };
-  /** Casas decimais para type === 'decimal' */
   scale?: number;
   maxLength?: number;
-  /**
-   * Coluna usada quando esta estiver vazia, na exibição (nunca na gravação).
-   * Reproduz o COALESCE(NULLIF(foto1_url,''), foto1) aplicado pelo app cliente.
-   */
-  fallbackField?: string;
-  /**
-   * Desabilita o campo no formulário (e zera o valor) quando outro campo tem o
-   * valor indicado. Ex.: grupo econômico desabilitado para usuário do tipo 'admin'.
-   */
   disabledWhen?: { field: string; equals: string };
   /** Slot (1 a 4) da foto do produto: habilita o upload para o Vercel Blob */
   uploadSlot?: number;
-  /** Campo numérico que aceita valor negativo (o sinal alterna ao digitar "-") */
   allowNegative?: boolean;
-  /** Largura sugerida da coluna na grade */
   width?: 'xs' | 'sm' | 'md' | 'lg';
+  /** Gravado fora da tabela principal: b2b_produtos (dados do portal) ou foto (cad_produtos_imagens, ordem = slot) */
+  side?: 'b2b_produtos' | 'foto' | 'vinculo';
 }
 
-/**
- * Grade filha exibida no rodapé da listagem quando uma linha é selecionada
- * (mestre-detalhe). Ex.: os itens de um pedido.
- */
 export interface DetailDef {
-  /** Recurso filho, ex.: 'pedido_itens' */
   resource: string;
-  /** Coluna do filho que aponta para a PK do pai, ex.: 'pedido_id' */
   foreignKey: string;
   label: string;
-  /** Campo decimal do filho totalizado no rodapé do painel */
   totalField?: string;
+  /** Ícone (nome do lucide, como em `icon`) do botão na coluna Ações que abre esta tela numa aba do pai */
+  icon?: string;
 }
 
 export interface ResourceDef {
-  /** Identificador usado nas rotas: /api/crud/:resource */
   name: string;
+  /** Tabela gravada (UPDATE/INSERT/DELETE) */
   table: string;
+  /** Consulta das listagens quando a tela junta dados de outras tabelas; sem ela, a própria tabela */
+  fromSql?: string;
   label: string;
   labelSingular: string;
   description: string;
-  /** Ícone lucide-react renderizado na sidebar */
   icon: string;
-  /** Agrupamento na sidebar */
   group: 'cadastros' | 'comercial' | 'movimento' | 'acesso';
-  /** Chave primária (array = chave composta) */
   pk: string[];
-  /** Se a PK é AUTO_INCREMENT (não é enviada no INSERT) */
   autoIncrement: boolean;
-  /** Campo usado como rótulo em combos de chave estrangeira */
   labelField: string;
-  /** Ordenação padrão da listagem */
   defaultSort: { field: string; dir: 'asc' | 'desc' };
   canCreate: boolean;
   canUpdate: boolean;
   canDelete: boolean;
-  /**
-   * Fragmento SQL de isolamento do tenant, com um placeholder "?" para o empresa_id.
-   * A tabela sempre recebe o alias "t" nas consultas.
-   */
   scopeSql: string;
-  /** Coluna empresa_id preenchida automaticamente no INSERT */
+  /** Coluna preenchida no INSERT com o valor da sessão */
   tenantColumn?: string;
-  /** Grades filhas abertas ao selecionar uma linha da listagem */
+  tenantValue?: 'empresa' | 'grupo';
   details?: DetailDef[];
+  /** Telas filhas abertas por um ícone na coluna Ações, numa aba do pai, filtradas e vinculadas pela foreignKey */
+  acoes?: DetailDef[];
   fields: FieldDef[];
 }
 
@@ -128,16 +100,27 @@ const STATUS_PEDIDO = [
   { value: 'cancelado_loja', label: 'Cancelado pela Loja' },
 ];
 
+/** Saldo (quantidade - reservado) nas localizações não virtuais da filial, somando lotes e variantes */
+export const SQL_ESTOQUE = `(SELECT COALESCE(SUM(s.quantidade - s.reservado), 0)
+    FROM est_estoque_saldo s
+    JOIN cad_produtos_lotes l ON l.id = s.lote_id
+    JOIN cad_produtos_localizacoes lc ON lc.id = s.localizacao_id
+   WHERE l.produto_id = p.id AND lc.empresa_id = {empresa} AND lc.tipo <> 'virtual')`;
+
+/** Limite utilizado: títulos em aberto + pedidos do portal ainda não faturados */
+export const SQL_LIMITE_UTILIZADO = `(COALESCE((SELECT SUM(r.valor) FROM fin_contas_receber r WHERE r.cliente_id = p.id AND r.status IN ('PENDENTE', 'ATRASADO')), 0)
+   + COALESCE((SELECT SUM(bp.valor_total) FROM b2b_pedidos bp WHERE bp.pessoa_id = p.id AND bp.status IN ('aberto', 'fechado', 'bloqueado')), 0))`;
+
 export const RESOURCES: ResourceDef[] = [
   // ============================================================
   // CADASTROS
   // ============================================================
   {
     name: 'empresas',
-    table: 'empresas',
+    table: 'sys_empresas',
     label: 'Minha Empresa',
     labelSingular: 'Empresa',
-    description: 'Dados cadastrais da indústria / fornecedor (tenant)',
+    description: 'Filial que vende pelo portal (cadastro no Master)',
     icon: 'Building2',
     group: 'cadastros',
     pk: ['id'],
@@ -145,97 +128,71 @@ export const RESOURCES: ResourceDef[] = [
     labelField: 'nome_fantasia',
     defaultSort: { field: 'razao_social', dir: 'asc' },
     canCreate: false,
-    canUpdate: true,
+    canUpdate: false,
     canDelete: false,
-    scopeSql: 't.id = ?',
+    scopeSql: 't.id = {empresa}',
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'razao_social', label: 'Razão Social', type: 'text', required: true, listed: true, searchable: true, maxLength: 255 },
-      { name: 'nome_fantasia', label: 'Nome Fantasia', type: 'text', required: true, listed: true, searchable: true, maxLength: 255 },
-      { name: 'cnpj', label: 'CNPJ', type: 'cnpj', required: true, listed: true, searchable: true, maxLength: 14, hint: 'Somente os 14 dígitos, sem pontuação' },
-      { name: 'inscricao_estadual', label: 'Inscrição Estadual', type: 'text', maxLength: 30 },
-      { name: 'segmento', label: 'Segmento', type: 'text', required: true, listed: true, searchable: true, maxLength: 100 },
-      { name: 'email_contato', label: 'E-mail de Contato', type: 'text', required: true, searchable: true, maxLength: 150 },
-      { name: 'telefone', label: 'Telefone', type: 'text', maxLength: 20 },
-      { name: 'cidade', label: 'Cidade', type: 'text', required: true, listed: true, maxLength: 100 },
-      { name: 'uf', label: 'UF', type: 'text', required: true, listed: true, maxLength: 2, width: 'xs' },
-      { name: 'ativo', label: 'Ativo', type: 'boolean', listed: true, width: 'xs', filterable: true },
-      { name: 'uuid', label: 'UUID', type: 'text', readOnly: true, hint: 'Gerado automaticamente na criação' },
-      { name: 'created_at', label: 'Criado em', type: 'datetime', readOnly: true },
-      { name: 'updated_at', label: 'Atualizado em', type: 'datetime', readOnly: true },
-    ],
-  },
-  {
-    name: 'grupos_economicos',
-    table: 'grupos_economicos',
-    label: 'Grupos Econômicos',
-    labelSingular: 'Grupo Econômico',
-    description: 'Agrupadores de matriz e filiais dos clientes',
-    icon: 'Network',
-    group: 'cadastros',
-    pk: ['id'],
-    autoIncrement: true,
-    labelField: 'nome_grupo',
-    defaultSort: { field: 'nome_grupo', dir: 'asc' },
-    canCreate: true,
-    canUpdate: true,
-    canDelete: true,
-    scopeSql: 't.empresa_id = ?',
-    tenantColumn: 'empresa_id',
-    fields: [
-      { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'codigo_grupo', label: 'Código do Grupo', type: 'text', required: true, listed: true, searchable: true, maxLength: 50, hint: 'Único dentro da empresa' },
-      { name: 'nome_grupo', label: 'Nome do Grupo', type: 'text', required: true, listed: true, searchable: true, maxLength: 255 },
-      { name: 'created_at', label: 'Criado em', type: 'datetime', readOnly: true, listed: true },
-      { name: 'update_at', label: 'Atualizado em', type: 'datetime', readOnly: true },
+      { name: 'razao_social', label: 'Razão Social', type: 'text', readOnly: true, listed: true, searchable: true },
+      { name: 'nome_fantasia', label: 'Nome Fantasia', type: 'text', readOnly: true, listed: true, searchable: true },
+      { name: 'cnpj', label: 'CNPJ', type: 'cnpj', readOnly: true, listed: true, searchable: true },
+      { name: 'inscricao_estadual', label: 'Inscrição Estadual', type: 'text', readOnly: true },
+      { name: 'tipo_atuacao', label: 'Segmento', type: 'text', readOnly: true, listed: true },
+      { name: 'email', label: 'E-mail', type: 'text', readOnly: true },
+      { name: 'telefone', label: 'Telefone', type: 'text', readOnly: true },
+      { name: 'cidade', label: 'Cidade', type: 'text', readOnly: true, listed: true },
+      { name: 'uf', label: 'UF', type: 'text', readOnly: true, listed: true, width: 'xs' },
+      { name: 'ativo', label: 'Ativo', type: 'boolean', readOnly: true, listed: true, width: 'xs' },
     ],
   },
   {
     name: 'clientes',
-    table: 'clientes',
+    table: 'cad_pessoas',
+    fromSql: `(SELECT p.*,
+                 CASE WHEN SUBSTRING(p.cpf_cnpj, 9, 4) = '0001' THEN 'matriz' ELSE 'filial' END AS tipo_unidade,
+                 LEFT(p.cpf_cnpj, 8) AS raiz_cnpj,
+                 ${SQL_LIMITE_UTILIZADO} AS limite_utilizado
+               FROM cad_pessoas p
+              WHERE p.grupo_id = {grupo} AND p.is_cliente = 1 AND p.date_delete IS NULL)`,
     label: 'Clientes',
     labelSingular: 'Cliente',
-    description: 'CNPJs compradores, endereço e política de crédito',
+    description: 'Clientes do ERP: liberação no portal e política de crédito (o preço vem das listas de preço do erp-estoque)',
     icon: 'Store',
     group: 'cadastros',
     pk: ['id'],
     autoIncrement: true,
-    labelField: 'nome_fantasia',
-    defaultSort: { field: 'nome_fantasia', dir: 'asc' },
-    canCreate: true,
+    labelField: 'nome',
+    defaultSort: { field: 'nome', dir: 'asc' },
+    canCreate: false,
     canUpdate: true,
-    canDelete: true,
-    scopeSql: 't.empresa_id = ?',
-    tenantColumn: 'empresa_id',
+    canDelete: false,
+    scopeSql: 't.grupo_id = {grupo} AND t.is_cliente = 1 AND t.date_delete IS NULL',
+    acoes: [{ resource: 'compradores_cliente', foreignKey: 'pessoa_id', label: 'Compradores', icon: 'Users' }],
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'cnpj', label: 'CNPJ', type: 'cnpj', required: true, listed: true, searchable: true, maxLength: 14, hint: 'Somente os 14 dígitos, sem pontuação' },
-      { name: 'razao_social', label: 'Razão Social', type: 'text', required: true, listed: true, searchable: true, maxLength: 255 },
-      { name: 'nome_fantasia', label: 'Nome Fantasia', type: 'text', required: true, listed: true, searchable: true, maxLength: 255 },
-      { name: 'tipo_unidade', label: 'Tipo de Unidade', type: 'enum', required: true, listed: true, width: 'sm', options: [
+      { name: 'cpf_cnpj', label: 'CNPJ/CPF', type: 'cnpj', readOnly: true, listed: true, searchable: true, filterable: true },
+      { name: 'nome', label: 'Razão Social', type: 'text', readOnly: true, listed: true, searchable: true, width: 'lg', filterable: true },
+      { name: 'nome_fantasia', label: 'Nome Fantasia', type: 'text', readOnly: true, listed: true, searchable: true, filterable: true },
+      { name: 'tipo_unidade', label: 'Unidade', type: 'enum', readOnly: true, listed: true, width: 'sm', options: [
         { value: 'matriz', label: 'Matriz' },
         { value: 'filial', label: 'Filial' },
       ] },
-      { name: 'grupo_economico_id', label: 'Grupo Econômico', type: 'number', ref: { resource: 'grupos_economicos', labelField: 'nome_grupo' }, listed: true, hint: 'Opcional: vincula matriz e filiais' },
-      { name: 'tabela_preco_id', label: 'Tabela de Preço', type: 'number', required: true, ref: { resource: 'tabelas_preco', labelField: 'nome' }, listed: true },
-      { name: 'inscricao_estadual', label: 'Inscrição Estadual', type: 'text', maxLength: 30 },
-      { name: 'endereco_logradouro', label: 'Logradouro', type: 'text', required: true, maxLength: 255 },
-      { name: 'endereco_numero', label: 'Número', type: 'text', required: true, maxLength: 20 },
-      { name: 'endereco_bairro', label: 'Bairro', type: 'text', required: true, maxLength: 100 },
-      { name: 'endereco_cidade', label: 'Cidade', type: 'text', required: true, listed: true, maxLength: 100 },
-      { name: 'endereco_uf', label: 'UF', type: 'text', required: true, listed: true, maxLength: 2, width: 'xs' },
-      { name: 'endereco_cep', label: 'CEP', type: 'text', required: true, maxLength: 8, hint: 'Somente os 8 dígitos' },
-      { name: 'limite_credito_total', label: 'Limite de Crédito Total', type: 'decimal', scale: 2, listed: true, hint: 'Limite concedido pelo financeiro' },
-      { name: 'limite_credito_utilizado', label: 'Limite Utilizado', type: 'decimal', scale: 2, listed: true, hint: 'Saldo comprometido em pedidos abertos e títulos pendentes' },
-      { name: 'status_credito', label: 'Status de Crédito', type: 'enum', listed: true, width: 'sm', options: [
-        { value: 'aprovado', label: 'Aprovado' },
-        { value: 'em_analise', label: 'Em Análise' },
-        { value: 'suspenso', label: 'Suspenso' },
-        { value: 'bloqueado', label: 'Bloqueado' },
-      ] },
-      { name: 'ativo', label: 'Ativo', type: 'boolean', listed: true, width: 'xs', filterable: true },
-      { name: 'created_at', label: 'Criado em', type: 'datetime', readOnly: true },
-      { name: 'updated_at', label: 'Atualizado em', type: 'datetime', readOnly: true },
+      { name: 'raiz_cnpj', label: 'Grupo Econômico (raiz do CNPJ)', type: 'text', readOnly: true, filterable: true, hint: 'Matriz e filiais com a mesma raiz são o mesmo grupo' },
+      { name: 'b2b_liberado', label: 'Liberado no B2B', type: 'boolean', listed: true, width: 'xs', filterable: true, hint: 'Desligado, o cliente não entra no portal, mesmo com comprador vinculado' },
+      { name: 'ie', label: 'Inscrição Estadual', type: 'text', readOnly: true },
+      { name: 'logradouro', label: 'Logradouro', type: 'text', readOnly: true },
+      { name: 'numero', label: 'Número', type: 'text', readOnly: true },
+      { name: 'bairro', label: 'Bairro', type: 'text', readOnly: true },
+      { name: 'cidade_nome', label: 'Cidade', type: 'text', readOnly: true, listed: true, filterable: true },
+      { name: 'cidade_uf', label: 'UF', type: 'text', readOnly: true, listed: true, width: 'xs', filterable: true },
+      { name: 'cep', label: 'CEP', type: 'text', readOnly: true },
+      { name: 'limite_credito', label: 'Limite de Crédito', type: 'decimal', scale: 2, listed: true, hint: 'Limite concedido pelo financeiro' },
+      { name: 'limite_utilizado', label: 'Limite Utilizado', type: 'decimal', scale: 2, readOnly: true, listed: true, hint: 'Títulos em aberto + pedidos do portal ainda não faturados' },
+      { name: 'bloqueado', label: 'Crédito Bloqueado', type: 'boolean', listed: true, width: 'xs', filterable: true },
+      { name: 'motivo_bloqueio', label: 'Motivo do Bloqueio', type: 'text', maxLength: 200 },
+      { name: 'ativo', label: 'Ativo', type: 'boolean', readOnly: true, listed: true, width: 'xs', filterable: true },
+      { name: 'date_insert', label: 'Criado em', type: 'datetime', readOnly: true },
+      { name: 'date_update', label: 'Atualizado em', type: 'datetime', readOnly: true },
     ],
   },
 
@@ -243,113 +200,43 @@ export const RESOURCES: ResourceDef[] = [
   // COMERCIAL
   // ============================================================
   {
-    name: 'tabelas_preco',
-    table: 'tabelas_preco',
-    label: 'Tabelas de Preço',
-    labelSingular: 'Tabela de Preço',
-    description: 'Políticas comerciais vinculadas aos clientes',
-    icon: 'Tags',
-    group: 'comercial',
-    pk: ['id'],
-    autoIncrement: true,
-    labelField: 'nome',
-    defaultSort: { field: 'codigo', dir: 'asc' },
-    canCreate: true,
-    canUpdate: true,
-    canDelete: true,
-    scopeSql: 't.empresa_id = ?',
-    tenantColumn: 'empresa_id',
-    fields: [
-      { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'codigo', label: 'Código', type: 'text', required: true, listed: true, searchable: true, maxLength: 50 },
-      { name: 'nome', label: 'Nome', type: 'text', required: true, listed: true, searchable: true, maxLength: 150 },
-      { name: 'descricao', label: 'Descrição', type: 'textarea', searchable: true },
-      { name: 'fator_multiplicador', label: 'Fator Multiplicador', type: 'decimal', scale: 4, required: true, listed: true, hint: 'Ex.: 0,8500 aplica 15% de desconto sobre o preço base' },
-      { name: 'ativo', label: 'Ativa', type: 'boolean', listed: true, width: 'xs', filterable: true },
-      { name: 'created_at', label: 'Criada em', type: 'datetime', readOnly: true },
-    ],
-  },
-  {
+    // Só consulta: o cadastro e os dados do B2B, descontos por volume inclusive (aba "B2B" do produto), ficam no
+    // erp-estoque. Fica aqui para a busca de produto (itens de pedido, carrinho) e para o estoque crítico do painel.
     name: 'produtos',
-    table: 'produtos',
+    table: 'cad_produtos',
+    fromSql: `(SELECT p.id, p.grupo_id, p.servico, p.sku, p.codigo_barras, p.nome, p.preco_venda, p.ativo,
+                 COALESCE(c.nome, '') AS categoria, COALESCE(um.sigla, 'UN') AS unidade,
+                 COALESCE(b.publicado, 1) AS publicado, COALESCE(b.estoque_minimo, 0) AS estoque_minimo,
+                 ${SQL_ESTOQUE} AS estoque_disponivel
+               FROM cad_produtos p
+               LEFT JOIN b2b_produtos b ON b.produto_id = p.id
+               LEFT JOIN cad_produtos_categorias c ON c.id = p.categoria_id
+               LEFT JOIN cad_produtos_unidades_medida um ON um.id = p.unidade_id
+              WHERE p.grupo_id = {grupo} AND p.servico = 0)`,
     label: 'Produtos',
     labelSingular: 'Produto',
-    description: 'Catálogo industrial, estoque e preço base',
+    description: 'Produtos do ERP (consulta; o cadastro é no erp-estoque)',
     icon: 'Package',
     group: 'comercial',
     pk: ['id'],
     autoIncrement: true,
-    labelField: 'descricao',
+    labelField: 'nome',
     defaultSort: { field: 'sku', dir: 'asc' },
-    canCreate: true,
-    canUpdate: true,
-    canDelete: true,
-    scopeSql: 't.empresa_id = ?',
-    tenantColumn: 'empresa_id',
+    canCreate: false,
+    canUpdate: false,
+    canDelete: false,
+    scopeSql: 't.grupo_id = {grupo} AND t.servico = 0',
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'foto1_url', label: 'Foto 1', type: 'image', uploadSlot: 1, listed: true, width: 'xs', fallbackField: 'foto1', hint: 'Clique na foto para ampliar. Os botões ao lado da URI buscam no Google Imagens ou enviam um arquivo para o Vercel Blob (reduzida para 400×400 em JPEG, como o integrador); salve o produto para gravar' },
-      { name: 'sku', label: 'SKU', type: 'text', required: true, listed: true, searchable: true, maxLength: 60, hint: 'Único dentro da empresa', filterable: true },
-      { name: 'ean', label: 'EAN', type: 'text', searchable: true, maxLength: 14, filterable: true },
-      { name: 'descricao', label: 'Descrição', type: 'text', required: true, listed: true, searchable: true, maxLength: 255, width: 'lg', filterable: true },
-      { name: 'categoria', label: 'Categoria', type: 'text', required: true, listed: true, searchable: true, maxLength: 100, filterable: true },
-      { name: 'aplicacao', label: 'Aplicação', type: 'text', required: true, searchable: true, maxLength: 150, filterable: true },
-      { name: 'ncm', label: 'NCM', type: 'text', required: true, maxLength: 8, hint: '8 dígitos', filterable: true },
-      { name: 'unidade_medida', label: 'Unidade', type: 'enum', required: true, listed: true, width: 'xs', filterable: true, options: [
-        { value: 'UN', label: 'UN — Unidade' },
-        { value: 'CX', label: 'CX — Caixa' },
-        { value: 'PC', label: 'PC — Peça' },
-        { value: 'KG', label: 'KG — Quilo' },
-        { value: 'MT', label: 'MT — Metro' },
-        { value: 'LT', label: 'LT — Litro' },
-      ] },
-      { name: 'multiplo_venda', label: 'Múltiplo de Venda', type: 'number', hint: 'Ex.: 10 para caixas fechadas com 10 unidades' },
-      { name: 'preco_base', label: 'Preço Base', type: 'decimal', scale: 2, required: true, listed: true, filterable: true },
-      { name: 'preco_promocao', label: 'Preço Promocional', type: 'decimal', scale: 2, listed: true, hint: 'Zero ou em branco quando não há promoção vigente', filterable: true },
-      { name: 'estoque_disponivel', label: 'Estoque Disponível', type: 'number', allowNegative: true, listed: true, filterable: true },
-      { name: 'estoque_minimo', label: 'Estoque Mínimo', type: 'number', filterable: true },
-      { name: 'status_estoque', label: 'Status de Estoque', type: 'enum', listed: true, width: 'sm', filterable: true, options: [
-        { value: 'pronta_entrega', label: 'Pronta Entrega' },
-        { value: 'sob_encomenda', label: 'Sob Encomenda' },
-        { value: 'baixo_estoque', label: 'Baixo Estoque' },
-      ] },
-      { name: 'ativo', label: 'Ativo', type: 'boolean', listed: true, width: 'xs', filterable: true },
-      // As fotos vivem no Vercel Blob Storage; fotoN guarda o base64 legado e serve de fallback
-      { name: 'foto2_url', label: 'Foto 2', type: 'image', uploadSlot: 2, fallbackField: 'foto2' },
-      { name: 'foto3_url', label: 'Foto 3', type: 'image', uploadSlot: 3, fallbackField: 'foto3' },
-      { name: 'foto4_url', label: 'Foto 4', type: 'image', uploadSlot: 4, fallbackField: 'foto4' },
-      // Controle da integração com o ERP — preenchido pelo integrador
-      { name: 'id_bm', label: 'ID no ERP', type: 'number', readOnly: true },
-      { name: 'id_bm_referencia', label: 'Referência no ERP', type: 'number', readOnly: true },
-      { name: 'hash_integracao', label: 'Hash da Integração', type: 'text', readOnly: true },
-      { name: 'hash_fotos', label: 'Hash das Fotos', type: 'text', readOnly: true },
-      { name: 'sincronizado_em', label: 'Sincronizado em', type: 'datetime', readOnly: true },
-      { name: 'created_at', label: 'Criado em', type: 'datetime', readOnly: true },
-      { name: 'updated_at', label: 'Atualizado em', type: 'datetime', readOnly: true },
-    ],
-  },
-  {
-    name: 'regras_desconto_volume',
-    table: 'regras_desconto_volume',
-    label: 'Descontos por Volume',
-    labelSingular: 'Regra de Desconto',
-    description: 'Escalonamento progressivo de desconto por quantidade',
-    icon: 'Percent',
-    group: 'comercial',
-    pk: ['id'],
-    autoIncrement: true,
-    labelField: 'id',
-    defaultSort: { field: 'produto_id', dir: 'asc' },
-    canCreate: true,
-    canUpdate: true,
-    canDelete: true,
-    scopeSql: 't.empresa_id = ?',
-    tenantColumn: 'empresa_id',
-    fields: [
-      { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'produto_id', label: 'Produto', type: 'number', required: true, ref: { resource: 'produtos', labelField: 'descricao' }, listed: true, width: 'lg' },
-      { name: 'qtd_minima', label: 'Quantidade Mínima', type: 'number', required: true, listed: true, hint: 'A partir de quantas unidades a regra passa a valer' },
-      { name: 'desconto_percentual', label: 'Desconto (%)', type: 'decimal', scale: 2, required: true, listed: true, hint: 'Ex.: 10,00 para 10%' },
+      { name: 'sku', label: 'SKU', type: 'text', readOnly: true, listed: true, searchable: true, filterable: true },
+      { name: 'codigo_barras', label: 'EAN', type: 'text', readOnly: true, searchable: true, filterable: true },
+      { name: 'nome', label: 'Descrição', type: 'text', readOnly: true, listed: true, searchable: true, width: 'lg', filterable: true },
+      { name: 'categoria', label: 'Categoria', type: 'text', readOnly: true, listed: true, searchable: true, filterable: true },
+      { name: 'unidade', label: 'Unidade', type: 'text', readOnly: true, listed: true, width: 'xs', filterable: true },
+      { name: 'preco_venda', label: 'Preço de Venda', type: 'decimal', scale: 2, readOnly: true, listed: true, filterable: true },
+      { name: 'estoque_disponivel', label: 'Estoque Disponível', type: 'decimal', scale: 2, readOnly: true, listed: true, filterable: true },
+      { name: 'ativo', label: 'Ativo no ERP', type: 'boolean', readOnly: true, listed: true, width: 'xs', filterable: true },
+      { name: 'publicado', label: 'Publicado no Portal', type: 'boolean', readOnly: true, listed: true, width: 'xs', filterable: true },
     ],
   },
 
@@ -358,10 +245,10 @@ export const RESOURCES: ResourceDef[] = [
   // ============================================================
   {
     name: 'usuarios',
-    table: 'usuarios',
-    label: 'Usuários',
-    labelSingular: 'Usuário',
-    description: 'Compradores e administradores com acesso ao portal',
+    table: 'b2b_usuarios',
+    label: 'Compradores',
+    labelSingular: 'Comprador',
+    description: 'Quem entra no portal de compras (não são usuários do ERP)',
     icon: 'Users',
     group: 'acesso',
     pk: ['id'],
@@ -371,45 +258,78 @@ export const RESOURCES: ResourceDef[] = [
     canCreate: true,
     canUpdate: true,
     canDelete: true,
-    scopeSql: 't.empresa_id = ?',
+    scopeSql: 't.empresa_id = {empresa}',
     tenantColumn: 'empresa_id',
+    tenantValue: 'empresa',
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
       { name: 'nome', label: 'Nome', type: 'text', required: true, listed: true, searchable: true, maxLength: 150 },
-      { name: 'email', label: 'E-mail', type: 'text', required: true, listed: true, searchable: true, maxLength: 150, hint: 'Usado como login. Único dentro da empresa' },
-      { name: 'senha_hash', label: 'Senha', type: 'password', maxLength: 255, hint: 'Digite a senha em texto puro: ela será criptografada em bcrypt ao salvar. Deixe em branco para manter a senha atual' },
-      { name: 'tipo', label: 'Tipo de Usuário', type: 'enum', required: true, listed: true, filterable: true, width: 'sm', hint: 'Somente "Administrador" entra neste painel. "Cliente" acessa o portal de compras', options: [
-        { value: 'client', label: 'Cliente' },
-        { value: 'admin', label: 'Administrador' },
-      ] },
+      { name: 'email', label: 'E-mail', type: 'text', required: true, listed: true, searchable: true, maxLength: 150, hint: 'Login do portal. Único nesta empresa' },
+      { name: 'senha_hash', label: 'Senha', type: 'password', maxLength: 255, hint: 'Gravada em bcrypt. Em branco: na inclusão o comprador define no primeiro acesso; na alteração mantém a atual' },
       { name: 'cargo', label: 'Cargo', type: 'text', listed: true, searchable: true, maxLength: 80 },
-      { name: 'grupo_economico_id', label: 'Grupo Econômico', type: 'number', ref: { resource: 'grupos_economicos', labelField: 'nome_grupo' }, listed: true, disabledWhen: { field: 'tipo', equals: 'admin' }, hint: 'Restringe o cliente às unidades do grupo. Administradores não têm grupo econômico' },
       { name: 'ativo', label: 'Ativo', type: 'boolean', listed: true, width: 'xs', filterable: true },
-      { name: 'created_at', label: 'Criado em', type: 'datetime', readOnly: true },
+      { name: 'criado_em', label: 'Criado em', type: 'datetime', readOnly: true },
+    ],
+  },
+  {
+    // Aba "Compradores" do cliente (ícone na coluna Ações de Clientes): o comprador e as permissões dele
+    // naquele cliente. Sempre filtrada por pessoa_id; a gravação do vínculo é tratada no crud.ts.
+    name: 'compradores_cliente',
+    table: 'b2b_usuarios',
+    fromSql: `(SELECT u.*, uc.pessoa_id, uc.pode_emitir_pedido, uc.pode_aprovar_orcamento
+                 FROM b2b_usuarios u
+                 JOIN b2b_usuarios_clientes uc ON uc.usuario_id = u.id
+                WHERE u.empresa_id = {empresa})`,
+    label: 'Compradores',
+    labelSingular: 'Comprador',
+    description: 'Compradores do cliente e o que cada um pode fazer nele',
+    icon: 'Users',
+    group: 'acesso',
+    pk: ['id'],
+    autoIncrement: true,
+    labelField: 'nome',
+    defaultSort: { field: 'nome', dir: 'asc' },
+    canCreate: true,
+    canUpdate: true,
+    canDelete: true,
+    scopeSql: 't.empresa_id = {empresa}',
+    tenantColumn: 'empresa_id',
+    tenantValue: 'empresa',
+    fields: [
+      { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
+      { name: 'nome', label: 'Nome', type: 'text', required: true, listed: true, searchable: true, maxLength: 150 },
+      { name: 'email', label: 'E-mail', type: 'text', required: true, listed: true, searchable: true, maxLength: 150, hint: 'Login do portal. Único nesta empresa' },
+      { name: 'senha_hash', label: 'Senha', type: 'password', maxLength: 255, hint: 'Gravada em bcrypt. Em branco: na inclusão o comprador define no primeiro acesso; na alteração mantém a atual' },
+      { name: 'cargo', label: 'Cargo', type: 'text', listed: true, searchable: true, maxLength: 80 },
+      { name: 'pode_emitir_pedido', label: 'Pode Emitir Pedido', type: 'boolean', listed: true, side: 'vinculo' },
+      { name: 'pode_aprovar_orcamento', label: 'Pode Aprovar Orçamento', type: 'boolean', listed: true, side: 'vinculo' },
+      { name: 'ativo', label: 'Ativo', type: 'boolean', listed: true, width: 'xs', filterable: true },
+      { name: 'pessoa_id', label: 'Cliente', type: 'number', readOnly: true },
+      { name: 'criado_em', label: 'Criado em', type: 'datetime', readOnly: true },
     ],
   },
   {
     name: 'usuarios_clientes_acesso',
-    table: 'usuarios_clientes_acesso',
+    table: 'b2b_usuarios_clientes',
     label: 'Permissões de Acesso',
     labelSingular: 'Permissão de Acesso',
-    description: 'Quais CNPJs cada usuário pode operar (N:N)',
+    description: 'Quais clientes (CNPJs) cada comprador opera',
     icon: 'KeyRound',
     group: 'acesso',
-    pk: ['usuario_id', 'cliente_id'],
+    pk: ['usuario_id', 'pessoa_id'],
     autoIncrement: false,
     labelField: 'usuario_id',
     defaultSort: { field: 'usuario_id', dir: 'asc' },
     canCreate: true,
     canUpdate: true,
     canDelete: true,
-    scopeSql: 't.cliente_id IN (SELECT c.id FROM clientes c WHERE c.empresa_id = ?)',
+    scopeSql: 't.usuario_id IN (SELECT id FROM b2b_usuarios WHERE empresa_id = {empresa})',
     fields: [
-      { name: 'usuario_id', label: 'Usuário', type: 'number', required: true, ref: { resource: 'usuarios', labelField: 'nome' }, listed: true },
-      { name: 'cliente_id', label: 'Cliente (CNPJ)', type: 'number', required: true, ref: { resource: 'clientes', labelField: 'nome_fantasia' }, listed: true },
+      { name: 'usuario_id', label: 'Comprador', type: 'number', required: true, ref: { resource: 'usuarios', labelField: 'nome' }, listed: true },
+      { name: 'pessoa_id', label: 'Cliente (CNPJ)', type: 'number', required: true, ref: { resource: 'clientes', labelField: 'nome' }, listed: true, hint: 'O comprador só opera o cliente que estiver "Liberado no B2B" (tela Clientes)' },
       { name: 'pode_emitir_pedido', label: 'Pode Emitir Pedido', type: 'boolean', listed: true },
       { name: 'pode_aprovar_orcamento', label: 'Pode Aprovar Orçamento', type: 'boolean', listed: true },
-      { name: 'created_at', label: 'Criado em', type: 'datetime', readOnly: true, listed: true },
+      { name: 'criado_em', label: 'Criado em', type: 'datetime', readOnly: true, listed: true },
     ],
   },
 
@@ -418,94 +338,86 @@ export const RESOURCES: ResourceDef[] = [
   // ============================================================
   {
     name: 'pedidos',
-    table: 'pedidos',
+    table: 'b2b_pedidos',
     label: 'Pedidos',
     labelSingular: 'Pedido',
-    description: 'Cabeçalho dos pedidos e máquina de estados',
+    description: 'Pedidos do portal; os fechados vão para o erp-vendas (Requisições Externas)',
     icon: 'ClipboardList',
     group: 'movimento',
     pk: ['id'],
     autoIncrement: true,
     labelField: 'numero_pedido',
     defaultSort: { field: 'data_emissao', dir: 'desc' },
-    canCreate: true,
+    canCreate: false,
     canUpdate: true,
-    canDelete: true,
-    scopeSql: 't.empresa_id = ?',
-    tenantColumn: 'empresa_id',
+    canDelete: false,
+    scopeSql: 't.empresa_id = {empresa}',
     details: [
-      {
-        resource: 'pedido_itens',
-        foreignKey: 'pedido_id',
-        label: 'Itens do Pedido',
-        totalField: 'valor_total',
-      },
-      {
-        resource: 'pedido_historico_status',
-        foreignKey: 'pedido_id',
-        label: 'Histórico de Status',
-      },
+      { resource: 'pedido_itens', foreignKey: 'pedido_id', label: 'Itens do Pedido', totalField: 'valor_total' },
+      { resource: 'pedido_historico_status', foreignKey: 'pedido_id', label: 'Histórico de Status' },
     ],
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'numero_pedido', label: 'Número do Pedido', type: 'text', required: true, listed: true, searchable: true, maxLength: 40 },
-      { name: 'cliente_id', label: 'Cliente', type: 'number', required: true, ref: { resource: 'clientes', labelField: 'nome_fantasia' }, listed: true, width: 'lg' },
-      { name: 'status', label: 'Status', type: 'enum', required: true, listed: true, width: 'sm', options: STATUS_PEDIDO },
-      { name: 'condicao_pagamento', label: 'Condição de Pagamento', type: 'text', required: true, searchable: true, maxLength: 100, hint: 'Ex.: Boleto 30/60/90 dias' },
+      { name: 'numero_pedido', label: 'Número', type: 'number', readOnly: true, listed: true, searchable: true },
+      { name: 'pessoa_id', label: 'Cliente', type: 'number', readOnly: true, ref: { resource: 'clientes', labelField: 'nome' }, listed: true, width: 'lg' },
+      { name: 'usuario_id', label: 'Comprador', type: 'number', readOnly: true, ref: { resource: 'usuarios', labelField: 'nome' } },
+      { name: 'status', label: 'Status', type: 'enum', required: true, listed: true, width: 'sm', options: STATUS_PEDIDO, filterable: true },
+      { name: 'condicao_pagamento', label: 'Condição de Pagamento', type: 'text', required: true, searchable: true, maxLength: 100 },
       { name: 'tipo_frete', label: 'Tipo de Frete', type: 'enum', required: true, options: [
         { value: 'CIF', label: 'CIF — Por conta do remetente' },
         { value: 'FOB_REDESPACHO', label: 'FOB / Redespacho' },
         { value: 'RETIRADA_FABRICA', label: 'Retirada na Fábrica' },
       ] },
-      { name: 'transportadora_nome', label: 'Transportadora', type: 'text', required: true, searchable: true, maxLength: 150 },
-      { name: 'valor_produtos', label: 'Valor dos Produtos', type: 'decimal', scale: 2 },
-      { name: 'valor_frete', label: 'Valor do Frete', type: 'decimal', scale: 2 },
-      { name: 'valor_descontos', label: 'Valor dos Descontos', type: 'decimal', scale: 2 },
-      { name: 'valor_total', label: 'Valor Total', type: 'decimal', scale: 2, listed: true },
-      { name: 'limite_credito_momento', label: 'Limite na Emissão', type: 'decimal', scale: 2, required: true, hint: 'Limite de crédito disponível registrado na data da emissão' },
-      { name: 'excedeu_limite', label: 'Excedeu o Limite', type: 'boolean', listed: true },
+      { name: 'transportadora_nome', label: 'Transportadora', type: 'text', searchable: true, maxLength: 150 },
+      { name: 'valor_produtos', label: 'Valor dos Produtos', type: 'decimal', scale: 2, readOnly: true },
+      { name: 'valor_frete', label: 'Valor do Frete', type: 'decimal', scale: 2, readOnly: true },
+      { name: 'valor_descontos', label: 'Valor dos Descontos', type: 'decimal', scale: 2, readOnly: true },
+      { name: 'valor_total', label: 'Valor Total', type: 'decimal', scale: 2, readOnly: true, listed: true },
+      { name: 'limite_credito_momento', label: 'Limite na Emissão', type: 'decimal', scale: 2, readOnly: true },
+      { name: 'excedeu_limite', label: 'Excedeu o Limite', type: 'boolean', readOnly: true, listed: true },
+      { name: 'obs_bloqueio', label: 'Motivo da Recusa no ERP', type: 'text', readOnly: true, hint: 'Preenchido quando o erp-vendas denega a requisição' },
       { name: 'chave_nfe', label: 'Chave da NF-e', type: 'text', searchable: true, maxLength: 44, hint: '44 dígitos da chave SEFAZ' },
       { name: 'codigo_rastreio', label: 'Código de Rastreio', type: 'text', searchable: true, maxLength: 60 },
       { name: 'observacoes', label: 'Observações', type: 'textarea' },
-      { name: 'data_emissao', label: 'Data de Emissão', type: 'datetime', listed: true },
+      { name: 'data_emissao', label: 'Data de Emissão', type: 'datetime', readOnly: true, listed: true },
       { name: 'data_previsao_entrega', label: 'Previsão de Entrega', type: 'date', listed: true },
-      { name: 'create_at', label: 'Criado em', type: 'datetime', readOnly: true },
-      { name: 'updated_at', label: 'Atualizado em', type: 'datetime', readOnly: true },
+      { name: 'criado_em', label: 'Criado em', type: 'datetime', readOnly: true },
+      { name: 'atualizado_em', label: 'Atualizado em', type: 'datetime', readOnly: true },
     ],
   },
   {
     name: 'pedido_itens',
-    table: 'pedido_itens',
+    table: 'b2b_pedido_itens',
     label: 'Itens de Pedido',
     labelSingular: 'Item de Pedido',
-    description: 'Precificação congelada de cada linha do pedido',
+    description: 'Preço congelado de cada linha do pedido',
     icon: 'ListOrdered',
     group: 'movimento',
     pk: ['id'],
     autoIncrement: true,
     labelField: 'descricao',
     defaultSort: { field: 'pedido_id', dir: 'desc' },
-    canCreate: true,
-    canUpdate: true,
-    canDelete: true,
-    scopeSql: 't.pedido_id IN (SELECT p.id FROM pedidos p WHERE p.empresa_id = ?)',
+    canCreate: false,
+    canUpdate: false,
+    canDelete: false,
+    scopeSql: 't.pedido_id IN (SELECT id FROM b2b_pedidos WHERE empresa_id = {empresa})',
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'pedido_id', label: 'Pedido', type: 'number', required: true, ref: { resource: 'pedidos', labelField: 'numero_pedido' }, listed: true },
-      { name: 'produto_id', label: 'Produto', type: 'number', required: true, ref: { resource: 'produtos', labelField: 'descricao' }, listed: true, width: 'lg' },
-      { name: 'sku', label: 'SKU', type: 'text', required: true, listed: true, searchable: true, maxLength: 60 },
-      { name: 'descricao', label: 'Descrição', type: 'text', required: true, searchable: true, maxLength: 255 },
-      { name: 'unidade', label: 'Unidade', type: 'text', required: true, maxLength: 6, width: 'xs' },
-      { name: 'quantidade', label: 'Quantidade', type: 'number', required: true, listed: true },
-      { name: 'preco_tabela', label: 'Preço de Tabela', type: 'decimal', scale: 2, required: true },
-      { name: 'desconto_aplicado_pct', label: 'Desconto (%)', type: 'decimal', scale: 2 },
-      { name: 'preco_praticado', label: 'Preço Praticado', type: 'decimal', scale: 2, required: true, listed: true },
-      { name: 'valor_total', label: 'Valor Total', type: 'decimal', scale: 2, required: true, listed: true },
+      { name: 'pedido_id', label: 'Pedido', type: 'number', readOnly: true, ref: { resource: 'pedidos', labelField: 'numero_pedido' }, listed: true },
+      { name: 'produto_id', label: 'Produto', type: 'number', readOnly: true, ref: { resource: 'produtos', labelField: 'nome' } },
+      { name: 'sku', label: 'SKU', type: 'text', readOnly: true, listed: true, searchable: true },
+      { name: 'descricao', label: 'Descrição', type: 'text', readOnly: true, listed: true, searchable: true, width: 'lg' },
+      { name: 'unidade', label: 'Unidade', type: 'text', readOnly: true, width: 'xs' },
+      { name: 'quantidade', label: 'Quantidade', type: 'decimal', scale: 2, readOnly: true, listed: true },
+      { name: 'preco_tabela', label: 'Preço de Tabela', type: 'decimal', scale: 2, readOnly: true },
+      { name: 'desconto_aplicado_pct', label: 'Desconto (%)', type: 'decimal', scale: 2, readOnly: true },
+      { name: 'preco_praticado', label: 'Preço Praticado', type: 'decimal', scale: 2, readOnly: true, listed: true },
+      { name: 'valor_total', label: 'Valor Total', type: 'decimal', scale: 2, readOnly: true, listed: true },
     ],
   },
   {
     name: 'pedido_historico_status',
-    table: 'pedido_historico_status',
+    table: 'b2b_pedido_historico',
     label: 'Histórico de Status',
     labelSingular: 'Transição de Status',
     description: 'Trilha de auditoria das mudanças de estado dos pedidos',
@@ -515,67 +427,64 @@ export const RESOURCES: ResourceDef[] = [
     autoIncrement: true,
     labelField: 'id',
     defaultSort: { field: 'data_hora', dir: 'desc' },
-    canCreate: true,
-    canUpdate: true,
-    canDelete: true,
-    scopeSql: 't.pedido_id IN (SELECT p.id FROM pedidos p WHERE p.empresa_id = ?)',
+    canCreate: false,
+    canUpdate: false,
+    canDelete: false,
+    scopeSql: 't.pedido_id IN (SELECT id FROM b2b_pedidos WHERE empresa_id = {empresa})',
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'pedido_id', label: 'Pedido', type: 'number', required: true, ref: { resource: 'pedidos', labelField: 'numero_pedido' }, listed: true },
-      { name: 'status_anterior', label: 'Status Anterior', type: 'enum', listed: true, width: 'sm', options: STATUS_PEDIDO },
-      { name: 'status_novo', label: 'Status Novo', type: 'enum', required: true, listed: true, width: 'sm', options: STATUS_PEDIDO },
-      { name: 'autor_tipo', label: 'Tipo do Autor', type: 'enum', required: true, listed: true, width: 'sm', options: [
+      { name: 'pedido_id', label: 'Pedido', type: 'number', readOnly: true, ref: { resource: 'pedidos', labelField: 'numero_pedido' }, listed: true },
+      { name: 'status_anterior', label: 'Status Anterior', type: 'enum', readOnly: true, listed: true, width: 'sm', options: STATUS_PEDIDO },
+      { name: 'status_novo', label: 'Status Novo', type: 'enum', readOnly: true, listed: true, width: 'sm', options: STATUS_PEDIDO },
+      { name: 'autor_tipo', label: 'Tipo do Autor', type: 'enum', readOnly: true, listed: true, width: 'sm', options: [
         { value: 'cliente', label: 'Cliente' },
         { value: 'sistema', label: 'Sistema' },
         { value: 'financeiro', label: 'Financeiro' },
         { value: 'logistica', label: 'Logística' },
         { value: 'gestor_loja', label: 'Gestor da Loja' },
       ] },
-      { name: 'autor_nome', label: 'Nome do Autor', type: 'text', required: true, listed: true, searchable: true, maxLength: 150 },
-      { name: 'motivo_justificativa', label: 'Motivo / Justificativa', type: 'textarea', searchable: true, hint: 'Obrigatório para os status "bloqueado" e "cancelado pela loja"' },
-      { name: 'detalhes', label: 'Detalhes (JSON)', type: 'json', hint: 'Metadados da transição, ex.: {"nfe":"...","rastreio":"..."}' },
-      { name: 'data_hora', label: 'Data e Hora', type: 'datetime', listed: true },
+      { name: 'autor_nome', label: 'Nome do Autor', type: 'text', readOnly: true, listed: true, searchable: true },
+      { name: 'motivo_justificativa', label: 'Motivo / Justificativa', type: 'textarea', readOnly: true, searchable: true },
+      { name: 'detalhes', label: 'Detalhes (JSON)', type: 'json', readOnly: true },
+      { name: 'data_hora', label: 'Data e Hora', type: 'datetime', readOnly: true, listed: true },
     ],
   },
   {
     name: 'titulos_financeiros',
-    table: 'titulos_financeiros',
+    table: 'fin_contas_receber',
     label: 'Títulos Financeiros',
     labelSingular: 'Título Financeiro',
-    description: 'Contas a receber e controle de inadimplência',
+    description: 'Contas a receber dos clientes (financeiro do ERP)',
     icon: 'Receipt',
     group: 'movimento',
     pk: ['id'],
     autoIncrement: true,
-    labelField: 'numero_documento',
+    labelField: 'descricao',
     defaultSort: { field: 'data_vencimento', dir: 'desc' },
-    canCreate: true,
-    canUpdate: true,
-    canDelete: true,
-    scopeSql: 't.empresa_id = ?',
-    tenantColumn: 'empresa_id',
+    canCreate: false,
+    canUpdate: false,
+    canDelete: false,
+    scopeSql: 't.cliente_id IN (SELECT id FROM cad_pessoas WHERE grupo_id = {grupo})',
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'numero_documento', label: 'Nº do Documento', type: 'text', required: true, listed: true, searchable: true, maxLength: 60 },
-      { name: 'cliente_id', label: 'Cliente', type: 'number', required: true, ref: { resource: 'clientes', labelField: 'nome_fantasia' }, listed: true, width: 'lg' },
-      { name: 'pedido_id', label: 'Pedido de Origem', type: 'number', ref: { resource: 'pedidos', labelField: 'numero_pedido' }, hint: 'Opcional' },
-      { name: 'parcela', label: 'Parcela', type: 'text', listed: true, maxLength: 10, width: 'xs', hint: 'Ex.: 1/3' },
-      { name: 'valor', label: 'Valor', type: 'decimal', scale: 2, required: true, listed: true },
-      { name: 'data_emissao', label: 'Data de Emissão', type: 'date', required: true },
-      { name: 'data_vencimento', label: 'Data de Vencimento', type: 'date', required: true, listed: true },
-      { name: 'data_pagamento', label: 'Data de Pagamento', type: 'date', listed: true },
-      { name: 'status', label: 'Status', type: 'enum', required: true, listed: true, width: 'sm', options: [
-        { value: 'aberto', label: 'Aberto' },
-        { value: 'vencido', label: 'Vencido' },
-        { value: 'liquidado', label: 'Liquidado' },
+      { name: 'descricao', label: 'Descrição', type: 'text', readOnly: true, listed: true, searchable: true },
+      { name: 'cliente_id', label: 'Cliente', type: 'number', readOnly: true, ref: { resource: 'clientes', labelField: 'nome' }, listed: true, width: 'lg' },
+      { name: 'valor', label: 'Valor', type: 'decimal', scale: 2, readOnly: true, listed: true },
+      { name: 'data_emissao', label: 'Data de Emissão', type: 'date', readOnly: true },
+      { name: 'data_vencimento', label: 'Data de Vencimento', type: 'date', readOnly: true, listed: true },
+      { name: 'data_recebimento', label: 'Data de Recebimento', type: 'date', readOnly: true, listed: true },
+      { name: 'valor_recebido', label: 'Valor Recebido', type: 'decimal', scale: 2, readOnly: true },
+      { name: 'status', label: 'Status', type: 'enum', readOnly: true, listed: true, width: 'sm', filterable: true, options: [
+        { value: 'PENDENTE', label: 'Pendente' },
+        { value: 'ATRASADO', label: 'Atrasado' },
+        { value: 'RECEBIDO', label: 'Recebido' },
+        { value: 'CANCELADO', label: 'Cancelado' },
       ] },
-      { name: 'linha_digitavel', label: 'Linha Digitável', type: 'text', searchable: true, maxLength: 60 },
-      { name: 'created_at', label: 'Criado em', type: 'datetime', readOnly: true },
     ],
   },
   {
     name: 'carrinho_itens',
-    table: 'carrinho_itens',
+    table: 'b2b_carrinho_itens',
     label: 'Carrinhos Abertos',
     labelSingular: 'Item de Carrinho',
     description: 'Itens que os compradores deixaram em carrinho',
@@ -584,31 +493,28 @@ export const RESOURCES: ResourceDef[] = [
     pk: ['id'],
     autoIncrement: true,
     labelField: 'id',
-    defaultSort: { field: 'updated_at', dir: 'desc' },
+    defaultSort: { field: 'atualizado_em', dir: 'desc' },
     canCreate: false,
-    canUpdate: true,
+    canUpdate: false,
     canDelete: true,
-    scopeSql: 't.empresa_id = ?',
-    tenantColumn: 'empresa_id',
+    scopeSql: 't.usuario_id IN (SELECT id FROM b2b_usuarios WHERE empresa_id = {empresa})',
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
-      { name: 'usuario_id', label: 'Usuário', type: 'number', required: true, ref: { resource: 'usuarios', labelField: 'nome' }, listed: true },
-      { name: 'cliente_id', label: 'Cliente', type: 'number', required: true, ref: { resource: 'clientes', labelField: 'nome_fantasia' }, listed: true },
-      { name: 'produto_id', label: 'Produto', type: 'number', required: true, ref: { resource: 'produtos', labelField: 'descricao' }, listed: true, width: 'lg' },
-      { name: 'quantidade', label: 'Quantidade', type: 'number', required: true, listed: true },
-      { name: 'preco_unitario_tabela', label: 'Preço de Tabela', type: 'decimal', scale: 4 },
-      { name: 'desconto_volume_pct', label: 'Desconto por Volume (%)', type: 'decimal', scale: 2 },
-      { name: 'preco_unitario_liquido', label: 'Preço Líquido', type: 'decimal', scale: 4, listed: true },
-      { name: 'subtotal', label: 'Subtotal', type: 'decimal', scale: 4, listed: true },
-      { name: 'created_at', label: 'Criado em', type: 'datetime', readOnly: true },
-      { name: 'updated_at', label: 'Atualizado em', type: 'datetime', readOnly: true, listed: true },
+      { name: 'usuario_id', label: 'Comprador', type: 'number', readOnly: true, ref: { resource: 'usuarios', labelField: 'nome' }, listed: true },
+      { name: 'pessoa_id', label: 'Cliente', type: 'number', readOnly: true, ref: { resource: 'clientes', labelField: 'nome' }, listed: true },
+      { name: 'produto_id', label: 'Produto', type: 'number', readOnly: true, ref: { resource: 'produtos', labelField: 'nome' }, listed: true, width: 'lg' },
+      { name: 'quantidade', label: 'Quantidade', type: 'decimal', scale: 2, readOnly: true, listed: true },
+      { name: 'preco_unitario_tabela', label: 'Preço de Tabela', type: 'decimal', scale: 4, readOnly: true },
+      { name: 'desconto_volume_pct', label: 'Desconto por Volume (%)', type: 'decimal', scale: 2, readOnly: true },
+      { name: 'preco_unitario_liquido', label: 'Preço Líquido', type: 'decimal', scale: 4, readOnly: true, listed: true },
+      { name: 'subtotal', label: 'Subtotal', type: 'decimal', scale: 2, readOnly: true, listed: true },
+      { name: 'criado_em', label: 'Criado em', type: 'datetime', readOnly: true },
+      { name: 'atualizado_em', label: 'Atualizado em', type: 'datetime', readOnly: true, listed: true },
     ],
   },
 ];
 
-export const RESOURCE_MAP: Record<string, ResourceDef> = Object.fromEntries(
-  RESOURCES.map((r) => [r.name, r]),
-);
+export const RESOURCE_MAP: Record<string, ResourceDef> = Object.fromEntries(RESOURCES.map((r) => [r.name, r]));
 
 export function getResource(name: string): ResourceDef | null {
   return Object.prototype.hasOwnProperty.call(RESOURCE_MAP, name) ? RESOURCE_MAP[name] : null;
@@ -624,7 +530,20 @@ export function writableFields(resource: ResourceDef): FieldDef[] {
   });
 }
 
-/** Todas as colunas conhecidas — whitelist de ordenação */
+/** Todas as colunas conhecidas — whitelist de ordenação e filtro */
 export function columnNames(resource: ResourceDef): string[] {
   return resource.fields.map((f) => f.name);
+}
+
+/** Troca {empresa}/{grupo} pelos números da sessão (inteiros vindos do cookie assinado, nunca do navegador) */
+export function comTenant(sql: string, ctx: { empresaId: number; grupoId: number }): string {
+  const e = Math.trunc(Number(ctx.empresaId));
+  const g = Math.trunc(Number(ctx.grupoId));
+  if (!Number.isFinite(e) || !Number.isFinite(g)) throw new Error('Sessão sem empresa/grupo.');
+  return sql.replace(/\{empresa\}/g, String(e)).replace(/\{grupo\}/g, String(g));
+}
+
+/** FROM das consultas: a tabela ou o fromSql, sempre com alias t */
+export function fonte(resource: ResourceDef, ctx: { empresaId: number; grupoId: number }): string {
+  return resource.fromSql ? `${comTenant(resource.fromSql, ctx)} t` : `${resource.table} t`;
 }

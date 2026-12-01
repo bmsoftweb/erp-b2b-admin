@@ -1,256 +1,267 @@
 import React, { useState } from 'react';
-import {
-  Building2,
-  Lock,
-  ArrowRight,
-  AlertCircle,
-  Eye,
-  EyeOff,
-  CheckCircle,
-  Mail,
-} from 'lucide-react';
-import { EmpresaAdmin, UsuarioAdmin } from '../types';
-import { cleanCNPJ, maskCNPJ } from '../utils/formatters';
+import { User, Lock, ArrowRight, Eye, EyeOff, Store, Sun, Moon, Building2 } from 'lucide-react';
+import { entrar } from '../services/api';
 import { ThemeMode } from '../utils/theme';
-import { ThemeToggle } from './ThemeToggle';
+import { lerLembrete, salvarLembrete, limparLembrete } from '../utils/lembrete';
+import { AvisoErro } from './AvisoErro';
+import { INPUT_CLASS_LG } from '../utils/formStyles';
 import { Toggle } from './Toggle';
-import { adminLogin } from '../services/api';
-import { INPUT_CLASS_LG, LABEL_CLASS } from '../utils/formStyles';
-import { lerLembrete, salvarLembrete, limparLembrete } from '../utils/session';
+import { ConfirmDialog } from './ConfirmDialog';
+
+const LABEL = 'block text-[10px] font-bold uppercase tracking-widest ml-1 mb-1.5 text-stone-400 dark:text-stone-500';
+const INPUT = `w-full ${INPUT_CLASS_LG}`;
+const ICONE = 'absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 dark:text-stone-500 pointer-events-none';
 
 interface LoginViewProps {
-  /** Mensagem mostrada ao abrir a tela, ex.: sessão recusada pelo servidor */
-  avisoInicial?: string | null;
-  theme?: ThemeMode;
-  onToggleTheme?: () => void;
-  /** lembrar = "Lembrar neste dispositivo" marcado */
-  onLoginSuccess: (usuario: UsuarioAdmin, empresa: EmpresaAdmin, lembrar: boolean) => void;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
+  /** Sessão aberta no servidor: o App relê usuário e empresa */
+  onEntrou: () => void;
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({
-  avisoInicial,
-  theme = 'light',
-  onToggleTheme,
-  onLoginSuccess,
-}) => {
-  // Um lembrete salvo pré-preenche CNPJ e e-mail e já deixa a opção marcada
+/** Login do admin com o usuário do ERP (o mesmo do Master), no desenho do erp-compras */
+export const LoginView: React.FC<LoginViewProps> = ({ theme, onToggleTheme, onEntrou }) => {
+  // Um lembrete salvo pré-preenche usuário e senha e já deixa a opção marcada
   const [lembrete] = useState(() => lerLembrete());
-  const [cnpj, setCnpj] = useState(() => (lembrete ? maskCNPJ(lembrete.cnpj) : ''));
-  const [usuarioEmail, setUsuarioEmail] = useState(() => lembrete?.email ?? '');
+  const [login, setLogin] = useState(() => lembrete?.login ?? '');
+  const [password, setPassword] = useState(() => lembrete?.senha ?? '');
   const [lembrar, setLembrar] = useState(() => Boolean(lembrete));
-  const [senha, setSenha] = useState('');
+  const [temDados, setTemDados] = useState(() => Boolean(lembrete));
+  const [limpando, setLimpando] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(avisoInicial ?? null);
-  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  // Usuário com mais de uma filial: a API devolve a lista e a tela pergunta em qual entrar
+  const [filiais, setFiliais] = useState<{ id: number; nome: string; grupo: string }[] | null>(null);
 
-  const handleCnpjChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setCnpj(maskCNPJ(e.target.value));
-    setErrorMessage(null);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = cleanCNPJ(cnpj);
-    const emailLimpo = usuarioEmail.trim().toLowerCase();
-
-    if (cleaned.length !== 14) {
-      setErrorMessage('Informe o CNPJ completo da empresa (14 dígitos).');
-      return;
-    }
-    if (!emailLimpo) {
-      setErrorMessage('Informe o seu usuário / e-mail cadastrado.');
-      return;
-    }
-
+  const acessar = async (empresaId?: number) => {
     setIsLoading(true);
-    setErrorMessage(null);
-    setInfoMessage(null);
-
+    setError('');
     try {
-      const data = await adminLogin({ cnpj: cleaned, email: emailLimpo, senha });
-
-      // Só guarda os dados de acesso depois de um login válido
-      if (lembrar) salvarLembrete({ cnpj: cleaned, email: emailLimpo });
-      else limparLembrete();
-
-      if (data.primeiroAcesso) {
-        setInfoMessage(data.message || 'Senha cadastrada com sucesso via bcrypt.');
-        setTimeout(() => onLoginSuccess(data.usuario, data.empresa, lembrar), 900);
+      const r = await entrar(login.trim(), password, empresaId);
+      if ('escolherFilial' in r) {
+        setFiliais(r.filiais);
         return;
       }
-
-      onLoginSuccess(data.usuario, data.empresa, lembrar);
+      // Só guarda usuário e senha depois de um login válido
+      if (lembrar) salvarLembrete(login.trim(), password);
+      else limparLembrete();
+      onEntrou();
     } catch (err: any) {
-      setErrorMessage(err.message || 'Não foi possível validar o acesso. Tente novamente.');
+      setError(err.message || 'Falha ao autenticar. Verifique suas credenciais.');
     } finally {
       setIsLoading(false);
     }
   };
 
+  /** Marca: ícone + nome, no painel esquerdo e, no celular, acima do formulário */
+  const marca = (
+    <div className="flex items-center gap-2.5">
+      {/* Ícone e cor do B2B, iguais aos do card e da aba no BM-Master (src/utils/apps.ts de lá) */}
+      <div className="w-9 h-9 bg-fuchsia-600 rounded-xl flex items-center justify-center shadow-lg shadow-fuchsia-200/50 dark:shadow-none shrink-0">
+        <Store className="w-5 h-5 text-white" />
+      </div>
+      <span className="text-sm font-black tracking-wider uppercase text-stone-800 dark:text-stone-100">BM-B2B</span>
+    </div>
+  );
+
   return (
-    <div className="min-h-screen bg-stone-100 dark:bg-stone-950 flex flex-col items-center p-4 sm:p-6 select-none relative">
-      {onToggleTheme && (
-        <div className="absolute top-4 right-4 z-20">
-          <ThemeToggle theme={theme} onToggle={onToggleTheme} variant="login" />
-        </div>
-      )}
-
-      <div className="w-full max-w-md my-auto">
-        {/* Identidade visual */}
-        <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center h-14 px-6 min-w-20 rounded-2xl bg-blue-700 text-white font-black text-xl tracking-widest shadow-lg shadow-blue-700/20 mb-3 border border-blue-600">
-            ADMIN
-          </div>
-
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-100">
-              Painel Administrativo BM-B2B
-            </h1>
-          </div>
+    <main className="min-h-screen flex relative bg-white dark:bg-stone-900 text-stone-900 dark:text-white font-sans">
+      {/* Painel esquerdo: identidade visual (oculto em telas pequenas) */}
+      <div className="hidden lg:flex lg:w-1/2 relative overflow-hidden flex-col p-12 bg-white dark:bg-stone-950 isolate">
+        <div className="absolute inset-0 -z-10 pointer-events-none overflow-hidden">
+          <svg
+            viewBox="0 0 380 470"
+            aria-hidden="true"
+            className="absolute top-1/2 right-[6%] -translate-y-1/2 w-[min(440px,70%)] text-indigo-200 dark:text-indigo-400/25"
+          >
+            <g fill="currentColor">
+              {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+                <rect key={i} x={30 + (i % 2) * 16} y={60 + i * 40} width={304} height={26} rx={4} opacity={0.35 + i * 0.07} />
+              ))}
+            </g>
+          </svg>
+          <div className="absolute top-[15%] left-[10%] w-[280px] h-[280px] rounded-[40%] rotate-12 blur-3xl bg-indigo-100/70 dark:bg-indigo-500/10" />
+          <div className="absolute bottom-[10%] right-[5%] w-[220px] h-[220px] rounded-[45%] -rotate-12 blur-2xl bg-blue-100/60 dark:bg-blue-500/10" />
         </div>
 
-        {/* Formulário */}
-        <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl shadow-xl p-6 sm:p-8">
-          <div className="mb-5">
-            <h2 className="text-lg font-bold text-stone-900 dark:text-stone-100">Acesso Restrito</h2>
-            <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-              Informe o CNPJ da sua empresa, seu usuário administrador e a senha
-            </p>
-          </div>
+        {marca}
 
-          {errorMessage && (
-            <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 flex items-start gap-2.5 text-xs text-rose-700 dark:text-rose-300">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-              <span>{errorMessage}</span>
-            </div>
-          )}
-
-          {infoMessage && (
-            <div className="mb-4 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 flex items-start gap-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-              <CheckCircle className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
-              <span>{infoMessage}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {/* 1. CNPJ da EMPRESA (tenant), não do cliente comprador */}
-            <div>
-              <label
-                htmlFor="input-login-cnpj"
-                className={`block ${LABEL_CLASS} mb-1.5`}
-              >
-                CNPJ da Empresa
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-stone-400">
-                  <Building2 className="w-4 h-4" />
-                </div>
-                <input
-                  id="input-login-cnpj"
-                  type="text"
-                  value={cnpj}
-                  onChange={handleCnpjChange}
-                  placeholder="00.000.000/0000-00"
-                  maxLength={18}
-                  autoComplete="username"
-                  required
-                  className={`${INPUT_CLASS_LG} w-full font-mono pl-10`}
-                />
-              </div>
-            </div>
-
-            {/* 2. Usuário */}
-            <div>
-              <label
-                htmlFor="input-login-usuario"
-                className={`block ${LABEL_CLASS} mb-1.5`}
-              >
-                Usuário / E-mail
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-stone-400">
-                  <Mail className="w-4 h-4" />
-                </div>
-                <input
-                  id="input-login-usuario"
-                  type="email"
-                  value={usuarioEmail}
-                  onChange={(e) => {
-                    setUsuarioEmail(e.target.value);
-                    setErrorMessage(null);
-                  }}
-                  placeholder="ex: admin@suaempresa.com.br"
-                  autoComplete="email"
-                  required
-                  className={`${INPUT_CLASS_LG} w-full pl-10`}
-                />
-              </div>
-            </div>
-
-            {/* 3. Senha */}
-            <div>
-              <label
-                htmlFor="input-login-senha"
-                className={`block ${LABEL_CLASS} mb-1.5`}
-              >
-                Senha
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-stone-400">
-                  <Lock className="w-4 h-4" />
-                </div>
-                <input
-                  id="input-login-senha"
-                  type={showPassword ? 'text' : 'password'}
-                  value={senha}
-                  onChange={(e) => {
-                    setSenha(e.target.value);
-                    setErrorMessage(null);
-                  }}
-                  placeholder="Digite sua senha de acesso"
-                  autoComplete="current-password"
-                  required
-                  className={`${INPUT_CLASS_LG} w-full pl-10 pr-10`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 cursor-pointer"
-                  tabIndex={-1}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <Toggle
-              id="input-login-lembrar"
-              checked={lembrar}
-              onChange={setLembrar}
-              size="sm"
-              label="Lembrar neste dispositivo"
-              title="Mantém a sessão ativa ao fechar o navegador e preenche o CNPJ e o e-mail no próximo acesso. A senha nunca é guardada."
-            />
-
-            <button
-              id="btn-login-submit"
-              type="submit"
-              disabled={isLoading}
-              className="w-full mt-2 flex items-center justify-center gap-2 bg-blue-700 hover:bg-blue-800 active:bg-blue-900 text-white font-semibold py-3 px-4 rounded-xl text-sm transition-all shadow-md shadow-blue-700/20 disabled:opacity-50 cursor-pointer"
-            >
-              {isLoading ? (
-                <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              ) : (
-                <>
-                  <span>Entrar no Painel</span>
-                  <ArrowRight className="w-4 h-4" />
-                </>
-              )}
-            </button>
-          </form>
+        <div className="flex-1 flex flex-col justify-center">
+          <h1 className="text-6xl font-black leading-[0.95] tracking-tight text-stone-900 dark:text-white">
+            Gestão do<br />
+            <span className="text-blue-600 dark:text-blue-400">Portal B2B</span>
+          </h1>
+          <p className="mt-4 text-sm font-medium max-w-xs text-stone-500 dark:text-stone-400">
+            Catálogo, preços, crédito dos clientes e pedidos do portal.
+          </p>
         </div>
       </div>
-    </div>
+
+      {/* Painel direito: formulário de login */}
+      <div className="w-full lg:w-1/2 flex items-center justify-center p-6 relative bg-stone-50 dark:bg-stone-900">
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          title={theme === 'light' ? 'Ativar modo escuro' : 'Ativar modo claro'}
+          className="absolute top-6 right-6 z-20 p-2 rounded-xl border border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer"
+        >
+          {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+        </button>
+
+        <div className="w-full max-w-md">
+          <div className="flex lg:hidden mb-8">{marca}</div>
+
+          <h2 className="text-3xl font-black tracking-tight text-stone-900 dark:text-white">Login</h2>
+          <p className="text-sm font-medium mt-1.5 text-stone-500 dark:text-stone-400">
+            Entre com o usuário e a senha do sistema BMsoft. No primeiro acesso, a senha digitada passa a ser a sua.
+          </p>
+
+          {error && <AvisoErro mensagem={error} onFechar={() => setError('')} />}
+
+          {filiais ? (
+            <div className="flex flex-col gap-2 mt-8">
+              <span className={LABEL}>Em qual filial você vai trabalhar?</span>
+              {filiais.map((f, i) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  autoFocus={i === 0}
+                  disabled={isLoading}
+                  onClick={() => acessar(f.id)}
+                  className="w-full flex items-center gap-3 text-left bg-white dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 hover:border-indigo-400 dark:hover:border-indigo-500 focus:border-indigo-500 px-4 py-3 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Building2 className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-bold text-stone-800 dark:text-stone-100 truncate">{f.nome}</span>
+                    {f.grupo && <span className="block text-[11px] text-stone-500 dark:text-stone-400 truncate">{f.grupo}</span>}
+                  </span>
+                  <ArrowRight className="w-4 h-4 text-stone-400 shrink-0" />
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setFiliais(null)}
+                className="self-start mt-2 text-xs font-bold text-stone-500 hover:text-stone-700 dark:text-stone-400 dark:hover:text-stone-200 cursor-pointer"
+              >
+                ← Voltar
+              </button>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                acessar();
+              }}
+              className="flex flex-col gap-5 mt-8"
+            >
+              <div>
+                <label htmlFor="input-login-usuario" className={LABEL}>Usuário</label>
+                <div className="relative">
+                  <User className={ICONE} />
+                  <input
+                    id="input-login-usuario"
+                    type="text"
+                    required
+                    autoFocus
+                    autoComplete="username"
+                    value={login}
+                    onChange={(e) => { setLogin(e.target.value); setError(''); }}
+                    onFocus={(e) => e.target.select()}
+                    className={`${INPUT} pl-11`}
+                    placeholder="seu usuário"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="input-login-senha" className={LABEL}>Senha</label>
+                <div className="relative">
+                  <Lock className={ICONE} />
+                  <input
+                    id="input-login-senha"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => { setPassword(e.target.value); setError(''); }}
+                    onFocus={(e) => e.target.select()}
+                    className={`${INPUT} pl-11 pr-10`}
+                    placeholder="••••••••"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 cursor-pointer"
+                    tabIndex={-1}
+                    title={showPassword ? 'Esconder a senha' : 'Mostrar a senha'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 py-1">
+                <Toggle
+                  id="input-login-lembrar"
+                  checked={lembrar}
+                  onChange={setLembrar}
+                  size="sm"
+                  label={<span className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">Lembrar neste dispositivo</span>}
+                  title="Já traz usuário e senha preenchidos no próximo acesso. A senha fica guardada neste navegador."
+                />
+                {temDados && (
+                  <button
+                    type="button"
+                    onClick={() => setLimpando(true)}
+                    title="Apaga o usuário e a senha guardados neste navegador"
+                    className="text-xs font-bold text-stone-500 hover:text-rose-600 dark:text-stone-400 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                  >
+                    Limpar
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3.5 rounded-xl shadow-lg shadow-indigo-200 dark:shadow-none transition-all flex items-center justify-center gap-2 mt-2 group disabled:opacity-70 cursor-pointer"
+              >
+                {isLoading ? (
+                  <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                ) : (
+                  <>
+                    <span className="uppercase tracking-wide">Entrar</span>
+                    <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                  </>
+                )}
+              </button>
+            </form>
+          )}
+
+          <div className="flex items-center justify-between mt-8 pt-4 border-t border-stone-200 dark:border-stone-800 text-[10px] font-bold uppercase tracking-wider text-stone-400 dark:text-stone-500">
+            <span>BM-B2B by BMsoft Sistemas</span>
+            <span className="normal-case">© {new Date().getFullYear()}</span>
+          </div>
+        </div>
+      </div>
+
+      {limpando && (
+        <ConfirmDialog
+          titulo="Limpar os dados deste dispositivo?"
+          mensagem="Apaga o usuário e a senha guardados neste navegador. Você precisará digitar tudo de novo no próximo acesso."
+          confirmar="Limpar"
+          onConfirmar={() => {
+            limparLembrete();
+            setLogin('');
+            setPassword('');
+            setLembrar(false);
+            setTemDados(false);
+            setLimpando(false);
+          }}
+          onCancelar={() => setLimpando(false)}
+        />
+      )}
+    </main>
   );
 };

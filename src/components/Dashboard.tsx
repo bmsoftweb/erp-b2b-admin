@@ -174,8 +174,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
           return (
             <button
               key={kpi.resource}
-              onClick={() => onNavigate(kpi.resource)}
-              className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-4 shadow-xs text-left hover:border-blue-300 dark:hover:border-blue-800 hover:shadow-md transition-all cursor-pointer group"
+              // Produtos não tem tela aqui: o cadastro é no erp-estoque
+              onClick={kpi.resource === 'produtos' ? undefined : () => onNavigate(kpi.resource)}
+              className={`bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-4 shadow-xs text-left transition-all group ${kpi.resource === 'produtos' ? 'cursor-default' : 'hover:border-blue-300 dark:hover:border-blue-800 hover:shadow-md cursor-pointer'}`}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -373,12 +374,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 Estoque Crítico
               </h3>
             </div>
-            <button
-              onClick={() => onNavigate('produtos')}
-              className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-            >
-              Ver produtos
-            </button>
           </div>
 
           {estoqueCritico.length === 0 ? (
@@ -429,11 +424,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
           {[
-            { key: 'grupos_economicos', label: 'Grupos Econômicos' },
-            { key: 'tabelas_preco', label: 'Tabelas de Preço' },
-            { key: 'regras_desconto_volume', label: 'Regras de Desconto' },
-            { key: 'usuarios', label: 'Usuários' },
-            { key: 'usuarios_clientes_acesso', label: 'Permissões' },
             { key: 'pedido_historico_status', label: 'Histórico de Status' },
             { key: 'pedido_itens', label: 'Itens de Pedido' },
             { key: 'carrinho_itens', label: 'Itens em Carrinho' },

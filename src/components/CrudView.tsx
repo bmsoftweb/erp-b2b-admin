@@ -21,7 +21,8 @@ import {
   SlidersHorizontal,
   Menu,
 } from 'lucide-react';
-import { FiltroAvancado, OpcaoRef, RegistroCrud, ResourceDef } from '../types';
+import { DetailDef, FiltroAvancado, OpcaoRef, RegistroCrud, ResourceDef } from '../types';
+import { ICONS } from './Sidebar';
 import {
   listRecords,
   createRecord,
@@ -49,15 +50,19 @@ interface CrudViewProps {
   onCountChange: (resourceName: string, total: number) => void;
   /** Navegação para outra tela, usada pelo atalho do painel de detalhe */
   onNavigate: (resourceName: string) => void;
+  /** Tela filha aberta numa aba do pai: lista só os registros dele e grava o vínculo (ex.: pessoa_id do cliente) */
+  vinculo?: { campo: string; valor: string };
 }
 
-/** Uma aba aberta sobre um registro (inclusão ou edição) */
+/** Uma aba aberta sobre um registro (inclusão, edição ou tela filha da coluna Ações) */
 interface AbaRegistro {
-  /** 'novo' para inclusão, ou 'edit:<id>' para edição */
+  /** 'novo' para inclusão, 'edit:<id>' para edição, '<recurso>:<id>' para tela filha */
   key: string;
   /** `null` quando é uma inclusão */
   record: RegistroCrud | null;
   titulo: string;
+  /** Tela filha (ex.: compradores do cliente) */
+  sub?: DetailDef;
 }
 
 const LIST_TAB = 'lista';
@@ -77,7 +82,15 @@ export const CrudView: React.FC<CrudViewProps> = ({
   onToast,
   onCountChange,
   onNavigate,
+  vinculo,
 }) => {
+  /** Payload/query com o vínculo da tela filha */
+  const comVinculo = vinculo ? { [vinculo.campo]: vinculo.valor } : undefined;
+  /** No formulário da tela filha o campo do vínculo não aparece: é sempre o registro do pai */
+  const resourceForm = useMemo(
+    () => (vinculo ? { ...resource, fields: resource.fields.filter((f) => f.name !== vinculo.campo) } : resource),
+    [resource, vinculo?.campo],
+  );
   // Colunas visíveis: as escolhidas pelo usuário (config_listas) ou, sem escolha, as marcadas como listed
   const [visiveis, setVisiveis] = useState<string[] | null>(null);
   const listedFields = useMemo(
@@ -438,7 +451,10 @@ export const CrudView: React.FC<CrudViewProps> = ({
     setIsLoading(true);
     setError(null);
     try {
-      const data = await listRecords(resource.name, { page, limit, search, sort, dir, filters: filtros });
+      const data = await listRecords(resource.name, {
+        page, limit, search, sort, dir, filters: filtros,
+        filterField: vinculo?.campo, filterValue: vinculo?.valor,
+      });
       setRows(data.data);
       setTotal(data.total);
       setTotalPages(data.totalPages);
@@ -449,7 +465,7 @@ export const CrudView: React.FC<CrudViewProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [resource.name, page, limit, search, sort, dir, filtros, onCountChange]);
+  }, [resource.name, page, limit, search, sort, dir, filtros, onCountChange, vinculo?.campo, vinculo?.valor]);
 
   useEffect(() => {
     load();
@@ -480,6 +496,15 @@ export const CrudView: React.FC<CrudViewProps> = ({
     },
     [recordId, recordLabel],
   );
+
+  /** Ícone da coluna Ações: abre a tela filha (ex.: compradores) numa aba deste registro */
+  const abrirAbaAcao = (def: DetailDef, row: RegistroCrud) => {
+    const key = `${def.resource}:${recordId(row)}`;
+    setAbas((prev) =>
+      prev.some((a) => a.key === key) ? prev : [...prev, { key, record: row, titulo: `${def.label} • ${recordLabel(row)}`, sub: def }],
+    );
+    setAbaAtiva(key);
+  };
 
   const fecharAba = useCallback(
     (key: string) => {
@@ -522,10 +547,10 @@ export const CrudView: React.FC<CrudViewProps> = ({
 
   const handleSave = async (aba: AbaRegistro, payload: RegistroCrud) => {
     if (aba.record) {
-      await updateRecord(resource.name, recordId(aba.record), payload);
+      await updateRecord(resource.name, recordId(aba.record), { ...payload, ...comVinculo });
       onToast(`${resource.labelSingular} atualizado com sucesso.`);
     } else {
-      await createRecord(resource.name, payload);
+      await createRecord(resource.name, { ...payload, ...comVinculo });
       onToast(`${resource.labelSingular} incluído com sucesso.`);
     }
     invalidateOptions(resource.name);
@@ -539,7 +564,7 @@ export const CrudView: React.FC<CrudViewProps> = ({
     setDeleteError(null);
     try {
       const id = recordId(deleting);
-      await deleteRecord(resource.name, id);
+      await deleteRecord(resource.name, id, comVinculo);
       invalidateOptions(resource.name);
       onToast(`${resource.labelSingular} excluído com sucesso.`);
       setDeleting(null);
@@ -582,6 +607,7 @@ export const CrudView: React.FC<CrudViewProps> = ({
       {abas.map((aba) => {
         const ativa = abaAtiva === aba.key;
         const isNovo = aba.record === null;
+        const IconeAba = aba.sub ? ICONS[aba.sub.icon || ''] || List : isNovo ? FilePlus2 : FileText;
         return (
           <div
             key={aba.key}
@@ -599,7 +625,7 @@ export const CrudView: React.FC<CrudViewProps> = ({
                   : 'text-stone-600 dark:text-stone-400'
               }`}
             >
-              {isNovo ? <FilePlus2 className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
+              <IconeAba className="w-3.5 h-3.5" />
               <span>{aba.titulo}</span>
             </button>
             <button
@@ -1008,6 +1034,22 @@ export const CrudView: React.FC<CrudViewProps> = ({
                     {comSobra && <td className={`w-full ${bordasCelula}`} />}
                     <td className={`sticky right-0 z-[5] w-24 min-w-24 max-w-24 px-3 py-[7.5px] text-center whitespace-nowrap bg-inherit border-l border-stone-200 dark:border-stone-800 ${bordasCelula}`}>
                       <div className="inline-flex items-center gap-1">
+                        {resource.acoes?.map((a) => {
+                          const Icone = ICONS[a.icon || ''] || List;
+                          return (
+                            <button
+                              key={a.resource}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                abrirAbaAcao(a, row);
+                              }}
+                              title={a.label}
+                              className="p-1 rounded text-stone-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:text-blue-400 dark:hover:bg-blue-950/40 transition-colors cursor-pointer"
+                            >
+                              <Icone className="w-3.5 h-3.5" />
+                            </button>
+                          );
+                        })}
                         {resource.canUpdate && (
                           <button
                             onClick={(e) => {
@@ -1098,10 +1140,22 @@ export const CrudView: React.FC<CrudViewProps> = ({
       {abas.length > 0 && tabBar}
 
       {/* Somente o painel da aba ativa é montado */}
-      {abaAtual ? (
+      {abaAtual?.sub ? (
+        <CrudView
+          key={abaAtual.key}
+          resource={allResources.find((r) => r.name === abaAtual.sub!.resource)!}
+          allResources={allResources}
+          refreshToken={refreshToken}
+          createToken={0}
+          onToast={onToast}
+          onCountChange={onCountChange}
+          onNavigate={onNavigate}
+          vinculo={{ campo: abaAtual.sub.foreignKey, valor: recordId(abaAtual.record!) }}
+        />
+      ) : abaAtual ? (
         <RecordForm
           key={abaAtual.key}
-          resource={resource}
+          resource={resourceForm}
           record={abaAtual.record}
           refOptions={refOptions}
           onCancel={() => fecharAba(abaAtual.key)}

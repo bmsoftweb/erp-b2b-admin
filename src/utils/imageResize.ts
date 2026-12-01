@@ -1,5 +1,5 @@
 /**
- * Prepara a foto do produto antes do upload, com a mesma regra do b2b integrador
+ * Prepara a foto do produto antes do upload, reduzida para caber em 400×400 em JPEG
  * (RedimensionarFoto em uIntegraCore.pas):
  *  - reduz para caber na caixa de 400×400 pelo lado que estoura primeiro;
  *  - nunca amplia;

@@ -1,7 +1,7 @@
 {
   "name": "bm-b2b-admin",
   "private": true,
-  "version": "0.0.2",
+  "version": "0.0.3",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -18,6 +18,7 @@
     "bcryptjs": "^3.0.3",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "iron-session": "^8.0.4",
     "lucide-react": "^0.546.0",
     "mysql2": "^3.24.4",
     "react": "^19.0.1",

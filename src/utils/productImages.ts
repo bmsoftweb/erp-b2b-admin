@@ -2,7 +2,7 @@
  * Normalização de imagens de produto — mesma regra aplicada no app cliente
  * (b2b-client, src/utils/productImages.ts).
  *
- * As fotos são gravadas pelo integrador no Vercel Blob Storage e a URI pública
+ * As fotos são gravadas pelo admin no Vercel Blob Storage e a URI pública
  * fica em produtos.foto1_url..foto4_url. As colunas legadas produtos.foto1..foto4
  * (mediumtext) guardavam a imagem em base64 e seguem como fallback, exatamente
  * como o cliente faz no SQL: COALESCE(NULLIF(foto1_url, ''), foto1).

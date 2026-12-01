@@ -6,6 +6,10 @@ export function getInitialTheme(): ThemeMode {
   if (typeof window === 'undefined') return 'light';
 
   try {
+    // Aberto pelo Master: abre no mesmo modo dele (?tema=light|dark)
+    const doMaster = new URL(window.location.href).searchParams.get('tema');
+    if (doMaster === 'light' || doMaster === 'dark') return doMaster;
+
     const savedTheme = localStorage.getItem(STORAGE_KEY);
     if (savedTheme === 'light' || savedTheme === 'dark') {
       return savedTheme;

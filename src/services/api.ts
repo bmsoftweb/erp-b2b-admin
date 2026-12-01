@@ -10,26 +10,9 @@ import {
   UsuarioAdmin,
 } from '../types';
 
-/**
- * O empresa_id da sessão acompanha toda requisição no header x-empresa-id.
- * É ele que isola os dados do tenant em todas as consultas do backend.
- */
-let empresaIdAtual: string | null = null;
-let usuarioIdAtual: string | null = null;
-
-export function setEmpresaSessao(empresaId: string | null) {
-  empresaIdAtual = empresaId;
-}
-
-export function setUsuarioSessao(usuarioId: string | null) {
-  usuarioIdAtual = usuarioId;
-}
-
+/** A sessão vai no cookie (entrada pelo Master): os headers só levam o Content-Type */
 function headers(extra: Record<string, string> = {}): Record<string, string> {
-  const h: Record<string, string> = { ...extra };
-  if (empresaIdAtual) h['x-empresa-id'] = empresaIdAtual;
-  if (usuarioIdAtual) h['x-usuario-id'] = usuarioIdAtual;
-  return h;
+  return { ...extra };
 }
 
 /** Preferências das listas do usuário (larguras e ordem das colunas) */
@@ -55,41 +38,45 @@ async function parseOrThrow(res: Response): Promise<any> {
 }
 
 // ------------------------------------------------------------
-// Autenticação
+// Sessão (aberta pelo Master em /api/entrar ou pela tela de login)
 // ------------------------------------------------------------
-export async function adminLogin(payload: {
-  cnpj: string;
-  email: string;
-  senha: string;
-}): Promise<{
-  success: boolean;
-  primeiroAcesso?: boolean;
-  message?: string;
-  empresa: EmpresaAdmin;
-  usuario: UsuarioAdmin;
-}> {
-  const res = await fetch('/api/admin/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return parseOrThrow(res);
+/** Dados da barra de status do pé da tela */
+export interface RodapeInfo {
+  base: string;
+  grupo: string;
+  usuario: string;
 }
 
-/**
- * Confere se a sessão guardada no navegador ainda pertence a um administrador ativo.
- * Retorna false só quando o servidor recusa a sessão; falha de rede ou de banco
- * devolve null, para não deslogar ninguém por instabilidade.
- */
-export async function validarSessao(usuarioId: string): Promise<{ valida: boolean | null; error?: string }> {
+/** Usuário e empresa da sessão; { erro } quando não há sessão (o painel mostra o login) */
+export async function fetchSessao(): Promise<{ usuario: UsuarioAdmin; empresa: EmpresaAdmin; rodape: RodapeInfo } | { erro: string }> {
   try {
-    const res = await fetch('/api/admin/sessao', { headers: headers({ 'x-usuario-id': usuarioId }) });
+    const res = await fetch('/api/user');
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) return { valida: false, error: data?.error };
-    return { valida: res.ok ? true : null, error: data?.error };
+    if (!res.ok) return { erro: data?.error || 'Sessão encerrada. Abra o B2B pelo Master.' };
+    return data;
   } catch {
-    return { valida: null };
+    return { erro: 'Servidor indisponível. Tente novamente.' };
   }
+}
+
+/** Login pela tela própria: sem filial escolhida e com mais de uma liberada, devolve a lista para escolher */
+export async function entrar(
+  login: string,
+  senha: string,
+  empresaId?: number,
+): Promise<{ success: true } | { escolherFilial: true; filiais: { id: number; nome: string; grupo: string }[] }> {
+  const res = await fetch('/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ login, senha, empresa_id: empresaId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || 'Não foi possível entrar.');
+  return data;
+}
+
+export async function sair(): Promise<void> {
+  await fetch('/api/logout', { method: 'POST' }).catch(() => {});
 }
 
 // ------------------------------------------------------------
@@ -178,8 +165,14 @@ export async function updateRecord(
   return parseOrThrow(res);
 }
 
-export async function deleteRecord(resource: string, id: string): Promise<{ success: boolean }> {
-  const res = await fetch(`/api/crud/${resource}/${encodeURIComponent(id)}`, {
+export async function deleteRecord(
+  resource: string,
+  id: string,
+  /** Vínculo da aba filha (ex.: { pessoa_id: '12' }), vai na query */
+  extra?: Record<string, string>,
+): Promise<{ success: boolean }> {
+  const qs = extra ? `?${new URLSearchParams(extra)}` : '';
+  const res = await fetch(`/api/crud/${resource}/${encodeURIComponent(id)}${qs}`, {
     method: 'DELETE',
     headers: headers(),
   });

@@ -1,28 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { EmpresaAdmin, UsuarioAdmin, ResourceDef, DbConnectionStatus, DashboardData } from './types';
 import {
-  EmpresaAdmin,
-  UsuarioAdmin,
-  ResourceDef,
-  DbConnectionStatus,
-  DashboardData,
-} from './types';
-import {
-  setEmpresaSessao,
-  setUsuarioSessao,
   fetchResources,
   fetchDbStatus,
   fetchDashboard,
   invalidateOptions,
-  validarSessao,
+  fetchSessao,
+  sair,
+  RodapeInfo,
 } from './services/api';
+import { fecharNoMaster } from './utils/origemMaster';
+import { LoginView } from './components/LoginView';
 import { limparConfigListas } from './utils/configListas';
 import { Sidebar } from './components/Sidebar';
-import { Header } from './components/Header';
-import { LoginView } from './components/LoginView';
+import { Header, RodapeSistema } from './components/Header';
 import { Dashboard } from './components/Dashboard';
 import { CrudView } from './components/CrudView';
 import { ThemeMode, getInitialTheme, applyTheme } from './utils/theme';
-import { lerSessao, salvarSessao, limparSessao } from './utils/session';
 
 export default function App() {
   // ----------------------------------------------------------
@@ -39,35 +33,50 @@ export default function App() {
   }, []);
 
   // ----------------------------------------------------------
-  // Sessão administrativa (persistida no navegador)
+  // Sessão: aberta pelo Master (/api/entrar) ou pela tela de login, guardada no cookie do servidor
   // ----------------------------------------------------------
-  // localStorage quando "Lembrar neste dispositivo" foi marcado; sessionStorage caso contrário
-  const [empresa, setEmpresa] = useState<EmpresaAdmin | null>(() => lerSessao().empresa);
-  const [usuario, setUsuario] = useState<UsuarioAdmin | null>(() => lerSessao().usuario);
+  const [empresa, setEmpresa] = useState<EmpresaAdmin | null>(null);
+  const [usuario, setUsuario] = useState<UsuarioAdmin | null>(null);
+  const [rodape, setRodape] = useState<RodapeInfo | null>(null);
+  /** Já conferiu a sessão no servidor (antes disso, "Carregando…"; depois, sem sessão, a tela de login) */
+  const [sessaoConferida, setSessaoConferida] = useState(false);
 
-  // O empresa_id precisa acompanhar toda chamada da API
+  const carregarSessao = useCallback(async () => {
+    const r = await fetchSessao();
+    if (!('erro' in r)) {
+      setUsuario(r.usuario);
+      setEmpresa(r.empresa);
+      setRodape(r.rodape);
+    }
+    setSessaoConferida(true);
+  }, []);
+
   useEffect(() => {
-    setEmpresaSessao(empresa?.id ?? null);
-    setUsuarioSessao(usuario?.id ?? null);
-  }, [empresa?.id, usuario?.id]);
+    // Tira o ?tema= do endereço (o tema já foi aplicado)
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('tema')) {
+        url.searchParams.delete('tema');
+        window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // segue com o endereço como está
+    }
+    carregarSessao();
+  }, [carregarSessao]);
 
   // ----------------------------------------------------------
   // Navegação e estado geral
   // ----------------------------------------------------------
   const [activeTab, setActiveTab] = useState<string>('dashboard');
-  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [resources, setResources] = useState<ResourceDef[]>([]);
-  const [recordCounts, setRecordCounts] = useState<Record<string, number>>({});
   const [dbStatus, setDbStatus] = useState<DbConnectionStatus | null>(null);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [isDashboardLoading, setIsDashboardLoading] = useState(false);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
 
   const [refreshToken, setRefreshToken] = useState(0);
-  const [createToken, setCreateToken] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  /** Motivo exibido na tela de login quando uma sessão salva é recusada */
-  const [avisoLogin, setAvisoLogin] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -104,8 +113,6 @@ export default function App() {
     try {
       const data = await fetchDashboard();
       setDashboard(data);
-      // Alimenta os contadores exibidos na sidebar
-      setRecordCounts((prev) => ({ ...prev, ...data.counts }));
     } catch (err: any) {
       setDashboardError(err.message || 'Falha ao carregar os indicadores.');
     } finally {
@@ -120,41 +127,20 @@ export default function App() {
     }
   }, [activeTab, loadDashboard, refreshToken]);
 
-  const handleCountChange = useCallback((resourceName: string, total: number) => {
-    setRecordCounts((prev) => (prev[resourceName] === total ? prev : { ...prev, [resourceName]: total }));
-  }, []);
+  const handleCountChange = useCallback(() => {}, []);
 
-  const handleLogout = useCallback(() => {
+  const handleLogout = useCallback(async () => {
+    await sair();
+    invalidateOptions();
+    limparConfigListas();
     setUsuario(null);
     setEmpresa(null);
     setResources([]);
     setDashboard(null);
-    setRecordCounts({});
     setActiveTab('dashboard');
-    invalidateOptions();
-    setEmpresaSessao(null);
-    setUsuarioSessao(null);
-    limparConfigListas();
-    limparSessao();
+    // Aberto pelo Master: fecha a aba dele; senão, volta para a tela de login
+    fecharNoMaster();
   }, []);
-
-  // Uma sessão guardada no navegador é conferida ao abrir o painel: o usuário pode ter
-  // deixado de ser 'admin', ter sido desativado, ou a sessão ser de antes desta regra.
-  useEffect(() => {
-    if (!usuario || !empresa) return;
-    let alive = true;
-    setEmpresaSessao(empresa.id);
-    setUsuarioSessao(usuario.id);
-    validarSessao(usuario.id).then(({ valida, error }) => {
-      if (alive && valida === false) {
-        handleLogout();
-        setAvisoLogin(error || 'Sua sessão expirou. Entre novamente.');
-      }
-    });
-    return () => {
-      alive = false;
-    };
-  }, [usuario?.id, empresa?.id, handleLogout]);
 
   const activeResource = useMemo(
     () => resources.find((r) => r.name === activeTab) || null,
@@ -162,38 +148,29 @@ export default function App() {
   );
 
   // ----------------------------------------------------------
-  // 1. Tela de login
+  // 1. Sem sessão: tela de login (quem vem pelo Master já chega com a sessão aberta)
   // ----------------------------------------------------------
   if (!usuario || !empresa) {
-    return (
-      <LoginView
-        avisoInicial={avisoLogin}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        onLoginSuccess={(novoUsuario, novaEmpresa, lembrar) => {
-          setEmpresaSessao(novaEmpresa.id);
-          setUsuarioSessao(novoUsuario.id);
-          setUsuario(novoUsuario);
-          setEmpresa(novaEmpresa);
-          setActiveTab('dashboard');
-          salvarSessao(novoUsuario, novaEmpresa, lembrar);
-          setAvisoLogin(null);
-          showToast(`Bem-vindo, ${novoUsuario.nome}!`);
-        }}
-      />
-    );
+    if (!sessaoConferida) {
+      return (
+        <div className="h-screen flex items-center justify-center bg-stone-100/70 dark:bg-stone-950 text-stone-600 dark:text-stone-300 text-sm px-4 text-center">
+          Carregando…
+        </div>
+      );
+    }
+    return <LoginView theme={theme} onToggleTheme={handleToggleTheme} onEntrou={carregarSessao} />;
   }
 
   // ----------------------------------------------------------
   // 2. Painel administrativo
   // ----------------------------------------------------------
-  const headerTitle = activeResource ? activeResource.label : 'Painel Administrativo';
+  const headerTitle = activeResource ? activeResource.label : 'Painel';
   const headerSubtitle = activeResource
     ? activeResource.description
-    : 'Indicadores gerais, saúde do banco de dados e atalhos de manutenção';
+    : 'Indicadores do portal B2B e atalhos de manutenção';
 
   return (
-    <div className="h-screen overflow-hidden bg-stone-100/70 dark:bg-stone-950 text-stone-900 dark:text-stone-100 flex font-sans antialiased selection:bg-blue-600 selection:text-white">
+    <div className="min-h-screen bg-stone-100/70 dark:bg-stone-950 text-stone-900 dark:text-stone-100 font-sans antialiased selection:bg-blue-600 selection:text-white">
       {/* Notificação */}
       {toastMessage && (
         <div className="fixed bottom-5 right-5 z-50 bg-stone-900 text-white text-xs font-semibold py-3 px-4 rounded-xl shadow-2xl border border-stone-800 flex items-center gap-2.5">
@@ -206,28 +183,18 @@ export default function App() {
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         resources={resources}
-        recordCounts={recordCounts}
         usuario={usuario}
         onLogout={handleLogout}
-        isOpenMobile={isMobileSidebarOpen}
-        onCloseMobile={() => setIsMobileSidebarOpen(false)}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+      <div className="lg:ml-[var(--larg-menu)] h-screen flex flex-col min-w-0 overflow-hidden">
         <Header
-          title={headerTitle}
-          subtitle={headerSubtitle}
-          empresa={empresa}
-          usuario={usuario}
-          dbStatus={dbStatus}
-          onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
+          titulo={headerTitle}
+          subtitulo={headerSubtitle}
+          empresaNome={empresa.nome_fantasia || empresa.razao_social}
           onRefresh={() => setRefreshToken((t) => t + 1)}
-          onCreate={
-            activeResource?.canCreate ? () => setCreateToken((t) => t + 1) : undefined
-          }
-          createLabel={activeResource ? `Novo ${activeResource.labelSingular}` : undefined}
-          theme={theme}
-          onToggleTheme={handleToggleTheme}
         />
 
         {/* As telas de CRUD ocupam toda a área útil, sem container centralizado */}
@@ -238,7 +205,7 @@ export default function App() {
               resource={activeResource}
               allResources={resources}
               refreshToken={refreshToken}
-              createToken={createToken}
+              createToken={0}
               onToast={showToast}
               onCountChange={handleCountChange}
               onNavigate={setActiveTab}
@@ -263,23 +230,10 @@ export default function App() {
                 </div>
               )}
             </div>
-
-            <footer className="bg-white dark:bg-stone-900 border-t border-stone-200 dark:border-stone-800 text-stone-500 text-xs py-4 px-4">
-              <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <strong>Painel Administrativo BM-B2B</strong> • Manutenção de Dados Corporativos
-                </div>
-                <div className="flex items-center gap-4">
-                  <span>Isolamento por Empresa (Tenant)</span>
-                  <span>•</span>
-                  <span>Senhas em BCrypt</span>
-                  <span>•</span>
-                  <span>Auditoria de Status de Pedidos</span>
-                </div>
-              </div>
-            </footer>
           </main>
         )}
+
+        <RodapeSistema info={rodape} filial={empresa.nome_fantasia || empresa.razao_social} />
       </div>
     </div>
   );

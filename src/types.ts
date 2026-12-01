@@ -47,6 +47,7 @@ export interface DetailDef {
   foreignKey: string;
   label: string;
   totalField?: string;
+  icon?: string;
 }
 
 export interface ResourceDef {
@@ -67,6 +68,7 @@ export interface ResourceDef {
   scopeSql: string;
   tenantColumn?: string;
   details?: DetailDef[];
+  acoes?: DetailDef[];
   fields: FieldDef[];
 }
 

@@ -5,7 +5,7 @@ import { createServer as createViteServer } from 'vite';
 import { pool, checkDbHealth } from './server/db';
 import { createCrudRouter } from './server/crud';
 import { createAcessoRouter, exigirSessao, ctxDe } from './server/acesso';
-import { getResource, fonte, SQL_LIMITE_UTILIZADO, comTenant } from './server/schema';
+import { getResource, fonte, SQL_LIMITE_UTILIZADO, SQL_TITULO_CLIENTE, comTenant } from './server/schema';
 
 const PORT = Number(process.env.ADMIN_PORT) || 3010;
 
@@ -46,15 +46,17 @@ export async function criarApp() {
         [ctx.empresaId],
       );
 
-      // Títulos do financeiro do ERP: pendente vencido conta como vencido
+      // Parcelas a receber do financeiro do ERP: em aberto pelo saldo, liquidado pelo principal já baixado
       const [financeiro] = await pool.query<any[]>(
         `SELECT
-            COALESCE(SUM(CASE WHEN r.status = 'PENDENTE' AND r.data_vencimento >= CURDATE() THEN r.valor ELSE 0 END), 0) AS total_aberto,
-            COALESCE(SUM(CASE WHEN r.status = 'ATRASADO' OR (r.status = 'PENDENTE' AND r.data_vencimento < CURDATE()) THEN r.valor ELSE 0 END), 0) AS total_vencido,
-            COALESCE(SUM(CASE WHEN r.status = 'RECEBIDO' THEN r.valor ELSE 0 END), 0) AS total_liquidado,
-            COALESCE(SUM(CASE WHEN r.status = 'ATRASADO' OR (r.status = 'PENDENTE' AND r.data_vencimento < CURDATE()) THEN 1 ELSE 0 END), 0) AS qtd_vencidos
-           FROM fin_contas_receber r JOIN cad_pessoas p ON p.id = r.cliente_id
-          WHERE p.grupo_id = ?`,
+            COALESCE(SUM(CASE WHEN r.status <> 'quitada' AND r.vencimento >= CURDATE() THEN r.saldo ELSE 0 END), 0) AS total_aberto,
+            COALESCE(SUM(CASE WHEN r.status <> 'quitada' AND r.vencimento < CURDATE() THEN r.saldo ELSE 0 END), 0) AS total_vencido,
+            COALESCE(SUM(r.valor_original - r.saldo), 0) AS total_liquidado,
+            COALESCE(SUM(r.status <> 'quitada' AND r.vencimento < CURDATE()), 0) AS qtd_vencidos
+           FROM fin_receber_parcelas r
+           JOIN fin_receber_titulos ti ON ti.id = r.titulo_id
+           JOIN cad_pessoas p ON p.id = ti.pessoa_id
+          WHERE p.grupo_id = ? AND ${SQL_TITULO_CLIENTE} AND r.status IN ('aberta', 'parcial', 'quitada')`,
         [ctx.grupoId],
       );
 

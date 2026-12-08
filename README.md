@@ -34,7 +34,7 @@ Sobe em <http://localhost:3010> (`ADMIN_PORT`). O portal do comprador usa a 3011
 | --- | --- | --- |
 | Cadastros | Minha Empresa, Clientes | `sys_empresas`, `cad_pessoas` (aqui só a liberação no B2B e o crédito são editáveis) |
 | Acesso | Compradores, Clientes do Comprador | `b2b_usuarios`, `b2b_usuarios_clientes` |
-| Movimentação | Pedidos, Títulos, Carrinhos | `b2b_pedidos`, `fin_contas_receber`, `b2b_carrinho_itens` |
+| Movimentação | Pedidos, Títulos, Carrinhos | `b2b_pedidos`, `fin_receber_parcelas`, `b2b_carrinho_itens` |
 
 Produtos ficam só como consulta interna (busca de produto e estoque crítico do painel), sem tela no
 menu. Estoque = `est_estoque_saldo` da empresa (quantidade − reservado).

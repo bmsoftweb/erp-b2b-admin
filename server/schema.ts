@@ -100,15 +100,19 @@ const STATUS_PEDIDO = [
   { value: 'cancelado_loja', label: 'Cancelado pela Loja' },
 ];
 
-/** Saldo (quantidade - reservado) nas localizações não virtuais da filial, somando lotes e variantes */
+/** Saldo (quantidade - reservado) nas localizações da filial (fora virtuais e de terceiros), somando lotes e variantes */
 export const SQL_ESTOQUE = `(SELECT COALESCE(SUM(s.quantidade - s.reservado), 0)
     FROM est_estoque_saldo s
     JOIN cad_produtos_lotes l ON l.id = s.lote_id
     JOIN cad_produtos_localizacoes lc ON lc.id = s.localizacao_id
-   WHERE l.produto_id = p.id AND lc.empresa_id = {empresa} AND lc.tipo <> 'virtual')`;
+   WHERE l.produto_id = p.id AND lc.empresa_id = {empresa} AND lc.tipo NOT IN ('virtual', 'terceiros'))`;
 
-/** Limite utilizado: títulos em aberto + pedidos do portal ainda não faturados */
-export const SQL_LIMITE_UTILIZADO = `(COALESCE((SELECT SUM(r.valor) FROM fin_contas_receber r WHERE r.cliente_id = p.id AND r.status IN ('PENDENTE', 'ATRASADO')), 0)
+/** Títulos (ti) que são dívida do cliente: fora previsões e recebíveis da operadora de cartão (mesma regra da cobrança do erp-financ) */
+export const SQL_TITULO_CLIENTE = `ti.provisorio = 0 AND ti.origem <> 'cartao_adquirente'`;
+
+/** Limite utilizado: saldo das parcelas em aberto + pedidos do portal ainda não faturados */
+export const SQL_LIMITE_UTILIZADO = `(COALESCE((SELECT SUM(r.saldo) FROM fin_receber_parcelas r JOIN fin_receber_titulos ti ON ti.id = r.titulo_id
+      WHERE ti.pessoa_id = p.id AND ${SQL_TITULO_CLIENTE} AND r.status IN ('aberta', 'parcial')), 0)
    + COALESCE((SELECT SUM(bp.valor_total) FROM b2b_pedidos bp WHERE bp.pessoa_id = p.id AND bp.status IN ('aberto', 'fechado', 'bloqueado')), 0))`;
 
 export const RESOURCES: ResourceDef[] = [
@@ -451,7 +455,20 @@ export const RESOURCES: ResourceDef[] = [
   },
   {
     name: 'titulos_financeiros',
-    table: 'fin_contas_receber',
+    table: 'fin_receber_parcelas',
+    // Uma linha por parcela; vencida e em aberto aparece como atrasada
+    fromSql: `(SELECT r.id, r.titulo_id, COALESCE(NULLIF(r.documento, ''), NULLIF(ti.numero_documento, ''), CONCAT('CR-', r.id)) AS descricao,
+                 ti.pessoa_id AS cliente_id, r.valor_original AS valor, r.saldo, ti.data_emissao, r.vencimento AS data_vencimento,
+                 (SELECT MAX(b.data_pagamento) FROM fin_receber_baixas b
+                   WHERE b.parcela_id = r.id AND r.status = 'quitada' AND b.estornada_em IS NULL AND b.estorno_de_id IS NULL) AS data_recebimento,
+                 (SELECT SUM(b.valor_pago) FROM fin_receber_baixas b
+                   WHERE b.parcela_id = r.id AND b.estornada_em IS NULL AND b.estorno_de_id IS NULL) AS valor_recebido,
+                 CASE WHEN r.status = 'quitada' THEN 'RECEBIDO' WHEN r.status = 'cancelada' THEN 'CANCELADO'
+                      WHEN r.status = 'renegociada' THEN 'RENEGOCIADO' WHEN r.vencimento < CURDATE() THEN 'ATRASADO' ELSE 'PENDENTE' END AS status
+               FROM fin_receber_parcelas r
+               JOIN fin_receber_titulos ti ON ti.id = r.titulo_id
+               JOIN cad_pessoas p ON p.id = ti.pessoa_id
+              WHERE p.grupo_id = {grupo} AND ${SQL_TITULO_CLIENTE})`,
     label: 'Títulos Financeiros',
     labelSingular: 'Título Financeiro',
     description: 'Contas a receber dos clientes (financeiro do ERP)',
@@ -464,12 +481,13 @@ export const RESOURCES: ResourceDef[] = [
     canCreate: false,
     canUpdate: false,
     canDelete: false,
-    scopeSql: 't.cliente_id IN (SELECT id FROM cad_pessoas WHERE grupo_id = {grupo})',
+    scopeSql: `t.titulo_id IN (SELECT ti.id FROM fin_receber_titulos ti JOIN cad_pessoas p ON p.id = ti.pessoa_id WHERE p.grupo_id = {grupo} AND ${SQL_TITULO_CLIENTE})`,
     fields: [
       { name: 'id', label: 'ID', type: 'number', readOnly: true, listed: true, width: 'xs' },
       { name: 'descricao', label: 'Descrição', type: 'text', readOnly: true, listed: true, searchable: true },
       { name: 'cliente_id', label: 'Cliente', type: 'number', readOnly: true, ref: { resource: 'clientes', labelField: 'nome' }, listed: true, width: 'lg' },
       { name: 'valor', label: 'Valor', type: 'decimal', scale: 2, readOnly: true, listed: true },
+      { name: 'saldo', label: 'Saldo em Aberto', type: 'decimal', scale: 2, readOnly: true, listed: true },
       { name: 'data_emissao', label: 'Data de Emissão', type: 'date', readOnly: true },
       { name: 'data_vencimento', label: 'Data de Vencimento', type: 'date', readOnly: true, listed: true },
       { name: 'data_recebimento', label: 'Data de Recebimento', type: 'date', readOnly: true, listed: true },
@@ -479,6 +497,7 @@ export const RESOURCES: ResourceDef[] = [
         { value: 'ATRASADO', label: 'Atrasado' },
         { value: 'RECEBIDO', label: 'Recebido' },
         { value: 'CANCELADO', label: 'Cancelado' },
+        { value: 'RENEGOCIADO', label: 'Renegociado' },
       ] },
     ],
   },

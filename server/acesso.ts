@@ -3,6 +3,7 @@ import { getIronSession, SessionOptions } from 'iron-session';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { pool } from './db';
+import { empresasComModulo, moduloLiberado, NAO_LIBERADO } from './moduloLiberado';
 
 /**
  * Acesso do admin B2B com o usuário do ERP (sys_usuarios), de dois jeitos:
@@ -86,9 +87,13 @@ async function autenticar(login: string, senha: string) {
     [u.id],
   );
   const todas = lista.length ? lista : (await pool.query(`${SQL_FILIAL} WHERE e.id = ? AND COALESCE(e.ativo, 1) = 1`, [u.empresa_id]) as any)[0];
-  const filiais = todas.filter((f: any) => f.edicao !== 'lite');
-  if (todas.length && !filiais.length) throw new ErroAcesso(403, 'Sua empresa usa o BM-ERP Lite: entre por ele.');
-  if (!filiais.length) throw new ErroAcesso(403, 'Nenhuma empresa liberada para este usuário.');
+  const pro = todas.filter((f: any) => f.edicao !== 'lite');
+  if (todas.length && !pro.length) throw new ErroAcesso(403, 'Sua empresa usa o BM-ERP Lite: entre por ele.');
+  if (!pro.length) throw new ErroAcesso(403, 'Nenhuma empresa liberada para este usuário.');
+  // Só as filiais com o módulo liberado no BM-Master
+  const comModulo = await empresasComModulo(Number(u.id), pro.map((f: any) => Number(f.id)));
+  const filiais = pro.filter((f: any) => comModulo.includes(Number(f.id)));
+  if (!filiais.length) throw new ErroAcesso(403, NAO_LIBERADO);
   return { u, filiais: filiais as { id: number; grupo_id: number; nome: string; grupo_nome: string | null }[] };
 }
 
@@ -119,6 +124,10 @@ export async function exigirSessao(req: Request, res: Response, next: NextFuncti
     if (!rows.length) {
       s.destroy();
       return res.status(401).json({ error: 'Usuário inativo no ERP.' });
+    }
+    if (!(await moduloLiberado(Number(s.userId), Number(s.empresaId)))) {
+      s.destroy();
+      return res.status(401).json({ error: NAO_LIBERADO });
     }
     (req as any).ctx = { userId: s.userId, empresaId: s.empresaId, grupoId: s.grupoId } satisfies Contexto;
     next();

@@ -39,7 +39,7 @@ export const DB_TABLES = [
   'b2b_pedidos',
   'b2b_pedido_itens',
   'b2b_pedido_historico',
-  'fin_contas_receber',
+  'fin_receber_parcelas',
 ];
 
 export async function checkDbHealth() {

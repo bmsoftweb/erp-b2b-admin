@@ -58,7 +58,9 @@ function senhaConfere(digitada: string, gravada: string): boolean {
   return ['md5', 'sha256', 'sha1'].some((alg) => crypto.createHash(alg).update(digitada).digest('hex') === gravada.toLowerCase());
 }
 
-const SQL_FILIAL = `SELECT e.id, e.grupo_id, COALESCE(NULLIF(e.nome_fantasia, ''), e.razao_social) AS nome, g.nome AS grupo_nome
+// edicao 'lite' (sys_grupos.config, marcada no Master em Grupos): o grupo usa o BM-ERP Lite (erp-all-in-one), não os módulos
+const SQL_FILIAL = `SELECT e.id, e.grupo_id, COALESCE(NULLIF(e.nome_fantasia, ''), e.razao_social) AS nome, g.nome AS grupo_nome,
+       JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(g.config), g.config, '{}'), '$.edicao')) AS edicao
   FROM sys_empresas e LEFT JOIN sys_grupos g ON g.id = e.grupo_id`;
 
 /** Confere o usuário (senha em branco = primeiro acesso) e devolve as filiais liberadas */
@@ -83,7 +85,9 @@ async function autenticar(login: string, senha: string) {
     `${SQL_FILIAL} JOIN sys_usuarios_empresas ue ON ue.empresa_id = e.id WHERE ue.usuario_id = ? AND COALESCE(e.ativo, 1) = 1 ORDER BY e.id`,
     [u.id],
   );
-  const filiais = lista.length ? lista : (await pool.query(`${SQL_FILIAL} WHERE e.id = ? AND COALESCE(e.ativo, 1) = 1`, [u.empresa_id]) as any)[0];
+  const todas = lista.length ? lista : (await pool.query(`${SQL_FILIAL} WHERE e.id = ? AND COALESCE(e.ativo, 1) = 1`, [u.empresa_id]) as any)[0];
+  const filiais = todas.filter((f: any) => f.edicao !== 'lite');
+  if (todas.length && !filiais.length) throw new ErroAcesso(403, 'Sua empresa usa o BM-ERP Lite: entre por ele.');
   if (!filiais.length) throw new ErroAcesso(403, 'Nenhuma empresa liberada para este usuário.');
   return { u, filiais: filiais as { id: number; grupo_id: number; nome: string; grupo_nome: string | null }[] };
 }

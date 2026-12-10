@@ -14,9 +14,7 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // Porta de HMR própria (a 24678 é do portal do cliente e a 24679 de outro app),
-      // para que os projetos possam rodar ao mesmo tempo.
-      hmr: process.env.DISABLE_HMR === 'true' ? false : { port: 24691 },
+      // HMR na mesma porta do app (server.ts)
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

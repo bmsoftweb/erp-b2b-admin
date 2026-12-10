@@ -1,4 +1,5 @@
 import mysql from 'mysql2/promise';
+import { bancoAtual, poolPorBanco } from './banco';
 
 // Banco do ERP (bmerp_000000), o mesmo do Master e dos módulos. Credenciais só pelo .env.
 for (const nome of ['MYSQL_HOST', 'MYSQL_USER', 'MYSQL_PASSWORD']) {
@@ -19,11 +20,14 @@ const dbConfig: mysql.PoolOptions = {
   dateStrings: true,
 };
 
-export const pool = mysql.createPool(dbConfig);
-
-// O sistema opera no horário de Brasília (UTC-3), qualquer que seja o fuso do servidor MySQL
-pool.pool.on('connection', (conn: any) => {
-  conn.query("SET time_zone = '-03:00'");
+/** Vai para o banco do usuário da requisição (server/banco.ts); fora dela, o padrão (MYSQL_DATABASE) */
+export const pool = poolPorBanco((database) => {
+  const p = mysql.createPool({ ...dbConfig, database });
+  // O sistema opera no horário de Brasília (UTC-3), qualquer que seja o fuso do servidor MySQL
+  p.pool.on('connection', (conn: any) => {
+    conn.query("SET time_zone = '-03:00'");
+  });
+  return p;
 });
 
 export const DB_TABLES = [
@@ -65,7 +69,7 @@ export async function checkDbHealth() {
       connected: true,
       latencyMs: latency,
       version: verResult[0]?.version || 'MySQL 8.0',
-      database: verResult[0]?.db || dbConfig.database,
+      database: verResult[0]?.db || bancoAtual(),
       host: dbConfig.host,
       port: dbConfig.port,
       user: dbConfig.user,
@@ -80,7 +84,7 @@ export async function checkDbHealth() {
       host: dbConfig.host,
       port: dbConfig.port,
       user: dbConfig.user,
-      database: dbConfig.database,
+      database: bancoAtual(),
       tableCounts: {},
     };
   }

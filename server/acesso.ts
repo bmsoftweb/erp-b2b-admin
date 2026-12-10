@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { getIronSession, SessionOptions } from 'iron-session';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
+import { bancoAtual, bancoDeQuemEntra, comBanco } from './banco';
 import { pool } from './db';
 import { empresasComModulo, moduloLiberado, NAO_LIBERADO } from './moduloLiberado';
 
@@ -20,6 +21,8 @@ export interface SessionData {
   /** Grupo da filial (sys_grupos.id): clientes, produtos e tabelas de preço são do grupo */
   grupoId?: number;
   role?: string;
+  /** Banco do usuário (server/banco.ts) */
+  banco?: string;
   isLoggedIn: boolean;
 }
 
@@ -37,6 +40,16 @@ const sessionOptions: SessionOptions = {
 };
 
 export const sessao = (req: Request, res: Response) => getIronSession<SessionData>(req, res, sessionOptions);
+
+/** Antes de tudo que consulta o banco: a requisição inteira roda no banco do usuário, que o login gravou na sessão */
+export async function bancoDaSessao(req: Request, res: Response, next: NextFunction) {
+  try {
+    const s = await sessao(req, res);
+    comBanco(s.isLoggedIn ? s.banco : null, next);
+  } catch (err) {
+    next(err);
+  }
+}
 
 export class ErroAcesso extends Error {
   constructor(public status: number, mensagem: string) {
@@ -160,6 +173,7 @@ async function abrirSessao(req: Request, res: Response, u: any, f: { id: number;
   s.empresaId = Number(f.id);
   s.grupoId = Number(f.grupo_id);
   s.role = String(u.nivel || 'user');
+  s.banco = bancoAtual();
   s.isLoggedIn = true;
   await s.save();
 }
@@ -168,7 +182,7 @@ export function createAcessoRouter() {
   const router = Router();
 
   /** Tela de login própria: usuário e senha do ERP; com mais de uma filial, a primeira resposta pede a escolha */
-  router.post('/login', async (req: Request, res: Response) => {
+  router.post('/login', bancoDeQuemEntra(pool), async (req: Request, res: Response) => {
     try {
       const login = String(req.body?.login || '').trim();
       const senha = typeof req.body?.senha === 'string' ? req.body.senha : '';
@@ -188,7 +202,7 @@ export function createAcessoRouter() {
     }
   });
 
-  router.get('/entrar', async (req: Request, res: Response) => {
+  router.get('/entrar', bancoDeQuemEntra(pool), async (req: Request, res: Response) => {
     const q = new URL(req.originalUrl, 'http://localhost').searchParams;
     const volta = voltaPermitida(q.get('volta'));
     try {
@@ -234,7 +248,7 @@ export function createAcessoRouter() {
       res.json({
         usuario: { id: String(u.id), empresa_id: String(e.id), nome: u.nome || u.login, email: u.email || '', cargo: u.cargo || u.nivel },
         // Barra de status do pé da tela (igual à do erp-compras)
-        rodape: { base: process.env.MYSQL_DATABASE || 'bmerp_000000', grupo: g?.nome || `Grupo ${grupoId}`, usuario: u.login },
+        rodape: { base: bancoAtual(), grupo: g?.nome || `Grupo ${grupoId}`, usuario: u.login },
         empresa: {
           id: String(e.id),
           uuid: '',

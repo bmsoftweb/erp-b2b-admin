@@ -1,10 +1,11 @@
 import 'dotenv/config';
 import express, { Request, Response } from 'express';
+import http from 'node:http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { pool, checkDbHealth } from './server/db';
 import { createCrudRouter } from './server/crud';
-import { createAcessoRouter, exigirSessao, ctxDe } from './server/acesso';
+import { bancoDaSessao, createAcessoRouter, exigirSessao, ctxDe } from './server/acesso';
 import { getResource, fonte, SQL_LIMITE_UTILIZADO, SQL_TITULO_CLIENTE, comTenant } from './server/schema';
 
 const PORT = Number(process.env.ADMIN_PORT) || 3010;
@@ -13,6 +14,7 @@ export async function criarApp() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  app.use('/api', bancoDaSessao);
   // Entrada pelo Master (/api/entrar), sair e usuário da sessão; o resto da API exige a sessão
   app.use('/api', createAcessoRouter());
   app.use('/api', exigirSessao);
@@ -135,7 +137,7 @@ export async function criarApp() {
     // nada a fazer
   } else if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: process.env.DISABLE_HMR === 'true' ? false : { server: servidorLocal } },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -150,11 +152,14 @@ export async function criarApp() {
   return app;
 }
 
+/** Servidor da porta local; o HMR do Vite usa o mesmo (nada de porta extra disputada com os outros projetos) */
+const servidorLocal = http.createServer();
+
 // Na Vercel quem chama é api/index.ts (função serverless); aqui só sobe a porta local.
 if (!process.env.VERCEL) {
   criarApp()
     .then((app) =>
-      app.listen(PORT, '0.0.0.0', () => {
+      servidorLocal.on('request', app).listen(PORT, '0.0.0.0', () => {
         console.log(`Admin BM-B2B rodando em http://0.0.0.0:${PORT}`);
         console.log(`MySQL: ${process.env.MYSQL_HOST} / ${process.env.MYSQL_DATABASE || 'bmerp_000000'}`);
       }),

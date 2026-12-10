@@ -12,7 +12,7 @@ import {
 import { fecharNoMaster, telaInicial } from './utils/origemMaster';
 import { LoginView } from './components/LoginView';
 import { limparConfigListas } from './utils/configListas';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, opcaoLiberada, primeiraLiberada } from './components/Sidebar';
 import { Header, RodapeSistema } from './components/Header';
 import { Dashboard } from './components/Dashboard';
 import { CrudView } from './components/CrudView';
@@ -127,6 +127,15 @@ export default function App() {
     }
   }, [activeTab, loadDashboard, refreshToken]);
 
+  // Tela que o perfil do Master não libera (endereço, ?tela= ou estado): vai para a primeira liberada
+  const telaLiberada = opcaoLiberada(usuario, activeTab);
+  useEffect(() => {
+    if (!telaLiberada) {
+      const p = primeiraLiberada(usuario);
+      if (p) setActiveTab(p);
+    }
+  }, [telaLiberada, usuario]);
+
   const handleCountChange = useCallback(() => {}, []);
 
   const handleLogout = useCallback(async () => {
@@ -198,7 +207,11 @@ export default function App() {
         />
 
         {/* As telas de CRUD ocupam toda a área útil, sem container centralizado */}
-        {activeResource ? (
+        {!telaLiberada ? (
+          <main className="flex-1 flex items-center justify-center text-sm text-stone-500 dark:text-stone-400">
+            {primeiraLiberada(usuario) ? 'Carregando…' : 'Nenhuma opção deste módulo liberada para o seu perfil'}
+          </main>
+        ) : activeResource ? (
           <main className="flex-1 flex flex-col min-h-0 w-full">
             <CrudView
               key={activeResource.name}

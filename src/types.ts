@@ -94,6 +94,8 @@ export interface UsuarioAdmin {
   email: string;
   cargo: string;
   tipo?: 'admin' | 'client';
+  /** Opções do menu liberadas pelo perfil do BM-Master (chaves '/<tela>'); null = todas */
+  opcoes?: string[] | null;
 }
 
 export type RegistroCrud = Record<string, any>;

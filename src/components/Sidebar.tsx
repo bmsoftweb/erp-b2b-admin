@@ -19,6 +19,13 @@ export const ICONS: Record<string, LucideIcon> = {
 // 'acesso' fora do menu: compradores e permissões ficam na aba Compradores de cada cliente (ícone na lista de Clientes)
 const GROUP_ORDER: ResourceGroup[] = ['cadastros', 'comercial', 'movimento'];
 
+/** Telas do catálogo do BM-Master para o B2B (TELAS_MODULOS.B2B): só estas o perfil do Master esconde */
+const CATALOGO_MASTER = ['dashboard', 'empresas', 'clientes', 'pedidos', 'pedido_historico_status', 'titulos_financeiros', 'carrinho_itens'];
+export const primeiraLiberada = (u: UsuarioAdmin | null) => CATALOGO_MASTER.find((id) => opcaoLiberada(u, id));
+/** O perfil do Master libera a tela? (sem perfil ou tela fora do catálogo: sim) */
+export const opcaoLiberada = (u: UsuarioAdmin | null, id: string) =>
+  !u?.opcoes || !CATALOGO_MASTER.includes(id) || u.opcoes.includes('/' + id);
+
 interface SidebarProps {
   activeTab: string;
   setActiveTab: (tab: string) => void;
@@ -58,11 +65,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, resou
 
   // pedido_itens só aparece como detalhe dentro de Pedidos; produtos é só consulta (o cadastro é no erp-estoque)
   const grupos = [
-    { titulo: 'Visão Geral', itens: [{ id: 'dashboard', nome: 'Painel', icon: LayoutDashboard }] },
+    { titulo: 'Visão Geral', itens: opcaoLiberada(usuario, 'dashboard') ? [{ id: 'dashboard', nome: 'Painel', icon: LayoutDashboard }] : [] },
     ...GROUP_ORDER.map((g) => ({
       titulo: GROUP_LABELS[g] || g,
       itens: resources
-        .filter((r) => r.group === g && r.name !== 'pedido_itens' && r.name !== 'produtos')
+        .filter((r) => r.group === g && r.name !== 'pedido_itens' && r.name !== 'produtos' && opcaoLiberada(usuario, r.name))
         .map((r) => ({ id: r.name, nome: r.label, icon: ICONS[r.icon] || Database })),
     })),
   ].filter((g) => g.itens.length);

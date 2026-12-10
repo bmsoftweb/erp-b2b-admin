@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { bancoAtual, bancoDeQuemEntra, comBanco } from './banco';
 import { pool } from './db';
-import { empresasComModulo, moduloLiberado, NAO_LIBERADO } from './moduloLiberado';
+import { empresasComModulo, moduloLiberado, NAO_LIBERADO, opcoesDoPerfil } from './moduloLiberado';
 
 /**
  * Acesso do admin B2B com o usuário do ERP (sys_usuarios), de dois jeitos:
@@ -249,7 +249,9 @@ export function createAcessoRouter() {
       if (!u || !e) return res.status(401).json({ error: 'Sessão encerrada. Entre novamente.' });
       const cnpj = String(e.cnpj || '');
       res.json({
-        usuario: { id: String(u.id), empresa_id: String(e.id), nome: u.nome || u.login, email: u.email || '', cargo: u.cargo || u.nivel },
+        usuario: { id: String(u.id), empresa_id: String(e.id), nome: u.nome || u.login, email: u.email || '', cargo: u.cargo || u.nivel,
+          // Opções do menu liberadas pelo perfil do BM-Master (null = todas)
+          opcoes: await opcoesDoPerfil(userId) },
         // Barra de status do pé da tela (igual à do erp-compras)
         rodape: { base: bancoAtual(), grupo: g?.nome || `Grupo ${grupoId}`, usuario: u.login },
         empresa: {

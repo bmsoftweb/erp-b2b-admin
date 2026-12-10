@@ -215,8 +215,11 @@ export function createAcessoRouter() {
 
       await abrirSessao(req, res, u, f);
 
+      // ir=/<opção do menu> (card de tela do organograma do Master): abre direto nela (src/utils/origemMaster.ts)
       const tema = q.get('tema');
-      return res.redirect(302, tema === 'light' || tema === 'dark' ? `/?master=1&tema=${tema}` : '/?master=1');
+      const tela = /^\/([a-z0-9_]{1,40})$/.exec(q.get('ir') ?? '')?.[1];
+      const extra = `${tema === 'light' || tema === 'dark' ? `&tema=${tema}` : ''}${tela ? `&tela=${tela}` : ''}`;
+      return res.redirect(302, `/?master=1${extra}`);
     } catch (err: any) {
       const mensagem = err instanceof ErroAcesso ? err.message : 'Erro ao entrar no B2B. Tente novamente.';
       if (!(err instanceof ErroAcesso)) console.error('Entrada pelo Master:', err);

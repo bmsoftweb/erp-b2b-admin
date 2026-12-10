@@ -9,7 +9,7 @@ import {
   sair,
   RodapeInfo,
 } from './services/api';
-import { fecharNoMaster } from './utils/origemMaster';
+import { fecharNoMaster, telaInicial } from './utils/origemMaster';
 import { LoginView } from './components/LoginView';
 import { limparConfigListas } from './utils/configListas';
 import { Sidebar } from './components/Sidebar';
@@ -68,7 +68,7 @@ export default function App() {
   // ----------------------------------------------------------
   // Navegação e estado geral
   // ----------------------------------------------------------
-  const [activeTab, setActiveTab] = useState<string>('dashboard');
+  const [activeTab, setActiveTab] = useState<string>(() => telaInicial('dashboard'));
   const [resources, setResources] = useState<ResourceDef[]>([]);
   const [dbStatus, setDbStatus] = useState<DbConnectionStatus | null>(null);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);

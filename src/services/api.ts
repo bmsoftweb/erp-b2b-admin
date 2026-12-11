@@ -64,11 +64,13 @@ export async function entrar(
   login: string,
   senha: string,
   empresaId?: number,
-): Promise<{ success: true } | { escolherFilial: true; filiais: { id: number; nome: string; grupo: string }[] }> {
+  manter = false,
+  lembrete?: string,
+): Promise<{ success: true; lembrete: string } | { escolherFilial: true; filiais: { id: number; nome: string; grupo: string }[] }> {
   const res = await fetch('/api/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ login, senha, empresa_id: empresaId }),
+    body: JSON.stringify({ login, ...(lembrete ? { lembrete } : { senha }), empresa_id: empresaId, manter }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.error || 'Não foi possível entrar.');

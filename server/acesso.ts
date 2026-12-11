@@ -39,6 +39,31 @@ const sessionOptions: SessionOptions = {
   cookieOptions: { secure: true, sameSite: 'none', httpOnly: true, path: '/' },
 };
 
+/** "Manter Conectado" no login: o cookie dura 30 dias (sem ele, o padrão do iron-session) */
+const TTL_MANTER = 30 * 24 * 60 * 60;
+
+/** Senha lembrada no navegador (ele embutido não tem cofre): a senha cifrada aqui, presa ao login */
+const CHAVE_LEMBRETE = crypto.createHash('sha256').update(`b2badmin-lembrete:${secret}`).digest();
+function cifrarLembrete(login: string, senha: string): string {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', CHAVE_LEMBRETE, iv);
+  const dados = Buffer.concat([c.update(`lembrete:${login.trim().toLowerCase()}:${senha}`, 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), dados]).toString('base64url');
+}
+/** A senha do lembrete, se ele for deste login; senão null */
+function abrirLembrete(login: string, lembrete: string): string | null {
+  try {
+    const b = Buffer.from(lembrete, 'base64url');
+    const d = crypto.createDecipheriv('aes-256-gcm', CHAVE_LEMBRETE, b.subarray(0, 12));
+    d.setAuthTag(b.subarray(12, 28));
+    const t = Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+    const prefixo = `lembrete:${login.trim().toLowerCase()}:`;
+    return t.startsWith(prefixo) ? t.slice(prefixo.length) : null;
+  } catch {
+    return null;
+  }
+}
+
 export const sessao = (req: Request, res: Response) => getIronSession<SessionData>(req, res, sessionOptions);
 
 /** Antes de tudo que consulta o banco: a requisição inteira roda no banco do usuário, que o login gravou na sessão */
@@ -165,7 +190,7 @@ async function lerConfig(userId: number): Promise<Record<string, any>> {
 }
 
 /** Grava a sessão do usuário na filial escolhida (mesma coisa pelo Master e pela tela de login) */
-async function abrirSessao(req: Request, res: Response, u: any, f: { id: number; grupo_id: number }) {
+async function abrirSessao(req: Request, res: Response, u: any, f: { id: number; grupo_id: number }, manter = false) {
   await pool.query('UPDATE sys_usuarios SET ultimo_acesso = NOW() WHERE id = ?', [u.id]).catch(() => {});
   const s = await sessao(req, res);
   s.userId = Number(u.id);
@@ -175,6 +200,7 @@ async function abrirSessao(req: Request, res: Response, u: any, f: { id: number;
   s.role = String(u.nivel || 'user');
   s.banco = bancoAtual();
   s.isLoggedIn = true;
+  if (manter) s.updateConfig({ ...sessionOptions, ttl: TTL_MANTER });
   await s.save();
 }
 
@@ -185,7 +211,10 @@ export function createAcessoRouter() {
   router.post('/login', bancoDeQuemEntra(pool), async (req: Request, res: Response) => {
     try {
       const login = String(req.body?.login || '').trim();
-      const senha = typeof req.body?.senha === 'string' ? req.body.senha : '';
+      // lembrete: a senha lembrada no navegador, no lugar da digitada
+      const lembrete = typeof req.body?.lembrete === 'string' ? req.body.lembrete : '';
+      const senha = lembrete ? abrirLembrete(login, lembrete) : typeof req.body?.senha === 'string' ? req.body.senha : '';
+      if (senha === null) throw new ErroAcesso(401, 'A senha lembrada não vale mais: digite a senha.');
       if (!login) throw new ErroAcesso(400, 'Informe o usuário.');
       const { u, filiais } = await autenticar(login, senha);
       const pedida = req.body?.empresa_id;
@@ -194,8 +223,8 @@ export function createAcessoRouter() {
         if (pedida != null && pedida !== '') throw new ErroAcesso(403, 'Filial não liberada para este usuário.');
         return res.json({ escolherFilial: true, filiais: filiais.map((x) => ({ id: Number(x.id), nome: x.nome, grupo: x.grupo_nome || '' })) });
       }
-      await abrirSessao(req, res, u, f);
-      res.json({ success: true });
+      await abrirSessao(req, res, u, f, req.body?.manter === true);
+      res.json({ success: true, lembrete: cifrarLembrete(login, senha) });
     } catch (err: any) {
       if (!(err instanceof ErroAcesso)) console.error('Login do admin:', err);
       res.status(err instanceof ErroAcesso ? err.status : 500).json({ error: err instanceof ErroAcesso ? err.message : 'Erro ao entrar. Tente novamente.' });

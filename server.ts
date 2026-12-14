@@ -161,7 +161,7 @@ if (!process.env.VERCEL) {
     .then((app) =>
       servidorLocal.on('request', app).listen(PORT, '0.0.0.0', () => {
         console.log(`Admin BM-B2B rodando em http://0.0.0.0:${PORT}`);
-        console.log(`MySQL: ${process.env.MYSQL_HOST} / ${process.env.MYSQL_DATABASE || 'bmerp_000000'}`);
+        console.log(`MySQL: ${process.env.MYSQL_HOST} / ${process.env.MYSQL_DATABASE || 'bmerp_000001'}`);
       }),
     )
     .catch((err) => {

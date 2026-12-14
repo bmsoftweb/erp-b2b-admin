@@ -1,6 +1,6 @@
 # Painel Administrativo BM-B2B
 
-Módulo do ERP BMsoft (`bmerp_000000`) onde a empresa que vende configura o portal B2B:
+Módulo do ERP BMsoft (`bmerp_000001`) onde a empresa que vende configura o portal B2B:
 crédito dos clientes, compradores e pedidos. O preço vem das **listas de preço do erp-estoque** (canal
 "B2B" ou sem canal). Os produtos (publicação no portal,
 aplicação, múltiplo de venda, promoção, estoque mínimo, descontos por volume e fotos) são mantidos

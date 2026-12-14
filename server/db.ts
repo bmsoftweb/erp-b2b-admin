@@ -1,7 +1,7 @@
 import mysql from 'mysql2/promise';
 import { bancoAtual, poolPorBanco } from './banco';
 
-// Banco do ERP (bmerp_000000), o mesmo do Master e dos módulos. Credenciais só pelo .env.
+// Banco do ERP (bmerp_000001), o mesmo do Master e dos módulos. Credenciais só pelo .env.
 for (const nome of ['MYSQL_HOST', 'MYSQL_USER', 'MYSQL_PASSWORD']) {
   if (!process.env[nome]) throw new Error(`${nome} não definido no .env.`);
 }
@@ -11,7 +11,7 @@ const dbConfig: mysql.PoolOptions = {
   port: Number(process.env.MYSQL_PORT) || 3306,
   user: process.env.MYSQL_USER,
   password: process.env.MYSQL_PASSWORD,
-  database: process.env.MYSQL_DATABASE || 'bmerp_000000',
+  database: process.env.MYSQL_DATABASE || 'bmerp_000001',
   waitForConnections: true,
   connectionLimit: 10,
   connectTimeout: 20000,

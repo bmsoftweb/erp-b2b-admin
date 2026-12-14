@@ -1,5 +1,5 @@
 /**
- * Registro central das telas do admin, agora sobre as tabelas do ERP (bmerp_000000).
+ * Registro central das telas do admin, agora sobre as tabelas do ERP (bmerp_000001).
  *
  * Este arquivo é a ÚNICA fonte de verdade do módulo administrativo:
  *  - o backend usa para montar SQL com whitelist de colunas (evita SQL injection);
